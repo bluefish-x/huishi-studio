@@ -1,0 +1,382 @@
+# -*- coding: utf-8 -*-
+"""绘世出图工作台 · 本地服务（Phase 1：工作流库 API + 静态页面）。"""
+
+import json
+import mimetypes
+import os
+import re
+import sys
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HTML = HERE / "studio.html"
+PORT = 8766
+
+import studio_workflows as sw  # noqa: E402
+import studio_topics as st  # noqa: E402
+import studio_translate as stx  # noqa: E402
+import studio_runner as sr  # noqa: E402
+import studio_ai as sai  # noqa: E402
+
+RUNNER = sr.Runner()
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def comfy_status():
+    try:
+        with OPENER.open("http://127.0.0.1:8188/system_stats", timeout=2) as r:
+            j = json.loads(r.read().decode("utf-8", errors="replace"))
+            dev = (j.get("devices") or [{}])[0]
+            return {"ok": True, "version": (j.get("system") or {}).get("comfyui_version", ""),
+                    "vram_free_gb": round((dev.get("vram_free") or 0) / (1024 ** 3), 2),
+                    "vram_total_gb": round((dev.get("vram_total") or 0) / (1024 ** 3), 2)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "AutoDirector/0.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send_json(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_file(self, path: Path, ctype=None, cache=False):
+        try:
+            data = path.read_bytes()
+        except Exception:
+            self.send_error(404)
+            return
+        ctype = ctype or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=3600" if cache else "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def read_json(self):
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(n) if n else b""
+            return json.loads(body.decode("utf-8")) if body else {}
+        except Exception:
+            return {}
+
+    # ---------- GET ----------
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        p = u.path
+        try:
+            if p in ("/", "/index.html"):
+                self.send_file(HTML, "text/html; charset=utf-8")
+            elif p == "/favicon.ico":
+                self.send_response(204); self.end_headers()
+            elif p == "/api/overview":
+                con = st.connect()
+                try:
+                    ov = sw.overview(con)
+                    ov.update(st.counts(con))
+                finally:
+                    con.close()
+                ov["comfy"] = comfy_status()
+                ov["phase"] = 2
+                self.send_json({"ok": True, **ov})
+            elif p == "/api/assets":
+                items = st.list_assets(kind=(q.get("kind", [""])[0] or "").strip(),
+                                       q=(q.get("q", [""])[0] or "").strip(),
+                                       favorite=(q.get("fav", [""])[0] == "1"))
+                self.send_json({"ok": True, "total": len(items), "items": items})
+            elif re.fullmatch(r"/api/assets/\d+", p):
+                a = st.get_asset(int(p.rsplit("/", 1)[1]))
+                self.send_json({"ok": bool(a), "item": a})
+            elif p == "/api/topics":
+                items = st.list_topics(q=(q.get("q", [""])[0] or "").strip(),
+                                       status=(q.get("status", [""])[0] or "").strip(),
+                                       favorite=(q.get("fav", [""])[0] == "1"))
+                self.send_json({"ok": True, "total": len(items), "items": items})
+            elif re.fullmatch(r"/api/topics/\d+", p):
+                t = st.get_topic(int(p.rsplit("/", 1)[1]))
+                self.send_json({"ok": bool(t), "item": t})
+            elif p == "/api/settings/translate":
+                self.send_json({"ok": True, "settings": stx.public_config()})
+            elif p == "/api/batches":
+                self.send_json({"ok": True, "items": RUNNER.list_batches()})
+            elif re.fullmatch(r"/api/batches/\d+", p):
+                d = RUNNER.batch_detail(int(p.rsplit("/", 1)[1]))
+                self.send_json({"ok": bool(d), "item": d, "error": "" if d else "批次不存在"})
+            elif p == "/api/runs":
+                self.send_json({"ok": True, "items": RUNNER.list_runs(status=(q.get("status", [""])[0] or "").strip())})
+            elif re.fullmatch(r"/api/runs/\d+", p):
+                d = RUNNER.detail(int(p.rsplit("/", 1)[1]), with_comfy=True)
+                self.send_json({"ok": bool(d), "item": d, "error": "" if d else "运行不存在"})
+            elif re.fullmatch(r"/api/run-image/\d+/\d+", p):
+                rid, jid = p.split("/")[3], p.split("/")[4]
+                fp = RUNNER.image_path(int(rid), int(jid))
+                if not fp:
+                    self.send_error(404)
+                else:
+                    self.send_file(fp, "image/png", cache=False)
+            elif p == "/api/workflows":
+                self.api_list(q)
+            elif p == "/api/folders":
+                self.send_json({"ok": True, "folders": sw.workflow_folders()})
+            elif re.fullmatch(r"/api/workflows/\d+", p):
+                self.api_detail(int(p.rsplit("/", 1)[1]))
+            elif re.fullmatch(r"/api/workflows/\d+/cover", p):
+                self.api_cover(int(p.split("/")[3]))
+            elif re.fullmatch(r"/api/workflows/\d+/template-png", p):
+                self.api_template_png(int(p.split("/")[3]))
+            else:
+                self.send_error(404)
+        except Exception as e:
+            try:
+                self.send_json({"ok": False, "error": repr(e)}, 500)
+            except Exception:
+                pass
+
+    def api_list(self, q):
+        def one(k):
+            return (q.get(k, [""])[0] or "").strip()
+        items = sw.list_workflows(q=one("q"), status=one("status"), ready_only=one("ready") == "1", folder=one("folder"))
+        self.send_json({"ok": True, "total": len(items), "items": items})
+
+    def api_detail(self, wid):
+        wf = sw.get_workflow(wid)
+        if not wf:
+            self.send_json({"ok": False, "error": "not found"}, 404)
+            return
+        self.send_json({"ok": True, "item": wf})
+
+    def _wf_file(self, wid, field):
+        con = sw.connect()
+        try:
+            row = con.execute("SELECT * FROM workflows WHERE id = ?", (int(wid),)).fetchone()
+        finally:
+            con.close()
+        if not row:
+            return None
+        try:
+            mapping = json.loads(row["mapping_json"] or "{}")
+        except Exception:
+            mapping = {}
+        if field == "cover":
+            rel = mapping.get("cover") or row["template_png"]
+        else:
+            rel = row["template_png"]
+        if not rel:
+            return None
+        p = (HERE / rel).resolve()
+        try:
+            p.relative_to(HERE.resolve())
+        except Exception:
+            return None
+        return p if p.exists() else None
+
+    def api_cover(self, wid):
+        p = self._wf_file(wid, "cover")
+        if not p:
+            self.send_error(404); return
+        self.send_file(p, "image/jpeg" if p.suffix.lower() in (".jpg", ".jpeg") else "image/png", cache=True)
+
+    def api_template_png(self, wid):
+        p = self._wf_file(wid, "template")
+        if not p:
+            self.send_error(404); return
+        self.send_file(p, "image/png", cache=False)
+
+    # ---------- POST ----------
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        p = u.path
+        try:
+            if p == "/api/batches":
+                d = self.read_json()
+                item, err = RUNNER.start_batch(d.get("items") or [])
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/batches/\d+/skip", p):
+                item, err = RUNNER.skip_batch(int(p.split("/")[3]))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/batches/\d+/stop", p):
+                item, err = RUNNER.stop_batch(int(p.split("/")[3]))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif p == "/api/runs":
+                d = self.read_json()
+                item, err = RUNNER.start_run(int(d.get("topic_id") or 0), d.get("mode", "auto"))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/runs/\d+/pause", p):
+                item, err = RUNNER.pause_run(int(p.split("/")[3]))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/runs/\d+/resume", p):
+                item, err = RUNNER.resume_run(int(p.split("/")[3]))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/runs/\d+/stop", p):
+                item, err = RUNNER.stop_run(int(p.split("/")[3]))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/runs/\d+/continue", p):
+                d = self.read_json()
+                item, err = RUNNER.continue_run(int(p.split("/")[3]), prompts=d.get("prompts") or [], use_bridge=bool(d.get("use_bridge")))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/runs/\d+/retry", p):
+                d = self.read_json()
+                item, err = RUNNER.retry_job(int(p.split("/")[3]), int(d.get("job_id") or 0))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/runs/\d+/skip", p):
+                d = self.read_json()
+                item, err = RUNNER.skip_job(int(p.split("/")[3]), int(d.get("job_id") or 0))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif p == "/api/settings/translate":
+                d = self.read_json()
+                stx.save_config(d)
+                self.send_json({"ok": True, "settings": stx.public_config()})
+            elif p == "/api/translate/test":
+                self.send_json({"ok": True, **stx.test_translation()})
+            elif p == "/api/translate/cache/clear":
+                n = stx.clear_cache()
+                self.send_json({"ok": True, "cleared": n})
+            elif p == "/api/translate":
+                d = self.read_json()
+                text = d.get("text", "")
+                direction = d.get("direction", "zh2en")
+                gl = d.get("glossary", "")
+                if direction == "zh2en" and not gl:
+                    try:
+                        con = st.connect()
+                        try:
+                            gl = stx.glossary_from_assets(con, text=text)
+                        finally:
+                            con.close()
+                    except Exception:
+                        gl = ""
+                out = stx.translate(text, direction, gl)
+                self.send_json({"ok": bool(out), "text": out, "error": "" if out else "翻译失败（Ollama 未就绪）"})
+            elif p == "/api/assets":
+                d = self.read_json()
+                item, err = st.save_asset(d)
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/assets/\d+/delete", p):
+                aid = int(p.split("/")[3]); d = self.read_json()
+                ok, err, refs = st.delete_asset(aid, force=bool(d.get("force")))
+                self.send_json({"ok": ok, "error": err, "topics": refs})
+            elif p == "/api/topics":
+                d = self.read_json()
+                item, err = st.save_topic(d, regen=bool(d.get("regen")))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif p == "/api/topics/preview":
+                d = self.read_json()
+                self.send_json({"ok": True, **st.preview_topic(d)})
+            elif p == "/api/topics/ai-complete":
+                d = self.read_json()
+                item, err = sai.complete_topic(d)
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/topics/\d+/regenerate", p):
+                tid = int(p.split("/")[3])
+                item, err = st.regenerate_variants(tid)
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/topics/\d+/duplicate", p):
+                tid = int(p.split("/")[3])
+                item, err = st.duplicate_topic(tid)
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/topics/\d+/delete", p):
+                tid = int(p.split("/")[3])
+                st.delete_topic(tid)
+                self.send_json({"ok": True})
+            elif re.fullmatch(r"/api/topics/\d+/flags", p):
+                tid = int(p.split("/")[3]); d = self.read_json()
+                item = st.set_topic_flags(tid, favorite=d.get("favorite"), status=d.get("status"))
+                self.send_json({"ok": bool(item), "item": item})
+            elif re.fullmatch(r"/api/topics/\d+/variants", p):
+                tid = int(p.split("/")[3]); d = self.read_json()
+                item, err = st.add_variants(tid, d.get("lines", ""), source=d.get("source", "导演"))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/variants/\d+/delete", p):
+                vid = int(p.split("/")[3])
+                st.delete_variant(vid)
+                self.send_json({"ok": True})
+            elif p == "/api/workflows/rescan":
+                n = sw.scan_workflows()
+                self.send_json({"ok": True, "count": n})
+            elif re.fullmatch(r"/api/workflows/\d+/status", p):
+                wid = int(p.split("/")[3]); d = self.read_json()
+                ok, err = sw.set_status(wid, d.get("status", ""))
+                self.send_json({"ok": ok, "error": err, "item": sw.get_workflow(wid) if ok else None})
+            elif re.fullmatch(r"/api/workflows/\d+/meta", p):
+                wid = int(p.split("/")[3]); d = self.read_json()
+                sw.update_meta(wid, d.get("display_name"), d.get("tags"), d.get("notes"), d.get("seed_mode"), d.get("seed_value"))
+                self.send_json({"ok": True, "item": sw.get_workflow(wid)})
+            elif re.fullmatch(r"/api/workflows/\d+/template", p):
+                wid = int(p.split("/")[3]); d = self.read_json()
+                item, err = sw.import_template(wid, png_path=d.get("png_path", ""), latest=bool(d.get("latest")),
+                                               output_nodes=d.get("output_nodes"))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/workflows/\d+/outputs", p):
+                wid = int(p.split("/")[3]); d = self.read_json()
+                item, err = sw.set_outputs(wid, d.get("output_nodes") or [])
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/workflows/\d+/dry-run", p):
+                wid = int(p.split("/")[3]); d = self.read_json()
+                summary, err = sw.dry_run(wid, prompt=d.get("prompt", ""), seed=d.get("seed", "random"),
+                                          aspect=d.get("aspect", ""), megapixels=d.get("megapixels", 0) or 0,
+                                          loras=d.get("loras") or None, prefix=d.get("prefix") or "DRYRUN",
+                                          input_image=d.get("input_image") or None)
+                self.send_json({"ok": bool(summary), "error": err, "summary": summary})
+            elif re.fullmatch(r"/api/workflows/\d+/open-folder", p):
+                wid = int(p.split("/")[3])
+                wf = sw.get_workflow(wid)
+                if not wf:
+                    self.send_json({"ok": False, "error": "not found"}, 404); return
+                folder = str(Path(wf["path"]).parent)
+                try:
+                    os.startfile(folder)
+                    self.send_json({"ok": True, "folder": folder})
+                except Exception as e:
+                    self.send_json({"ok": False, "error": str(e)})
+            else:
+                self.send_error(404)
+        except Exception as e:
+            try:
+                self.send_json({"ok": False, "error": repr(e)}, 500)
+            except Exception:
+                pass
+
+
+class ReuseServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def make_server(port=PORT):
+    return ReuseServer(("127.0.0.1", port), Handler)
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=PORT)
+    args = ap.parse_args()
+    sw.scan_workflows()
+    httpd = make_server(args.port)
+    print("studio serving http://127.0.0.1:%d/" % args.port)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,23 @@
+{
+  "provider": "deepseek",
+  "fallback_ollama": true,
+  "deepseek": {
+    "api_key": "",
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-chat"
+  },
+  "ark": {
+    "api_key": "",
+    "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+    "model": ""
+  },
+  "openai": {
+    "api_key": "",
+    "base_url": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini"
+  },
+  "ollama": {
+    "base_url": "http://127.0.0.1:11434",
+    "model": "qwen2.5:3b"
+  }
+}
