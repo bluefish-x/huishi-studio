@@ -15,15 +15,22 @@ HERE = Path(__file__).resolve().parent
 HTML = HERE / "studio.html"
 PORT = 8766
 
+import local_auth as la  # noqa: E402
 import studio_workflows as sw  # noqa: E402
 import studio_topics as st  # noqa: E402
+import studio_tasks as stk  # noqa: E402
 import studio_translate as stx  # noqa: E402
 import studio_runner as sr  # noqa: E402
 import studio_ai as sai  # noqa: E402
+import prompt_generator as pg  # noqa: E402
 
 RUNNER = sr.Runner()
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+# 模板 PNG 导入允许的来源目录（防任意文件读取链：import_template 会把文件复制进
+# workflows/ 目录，随后 /api/workflows/{id}/template-png 又能读回来）
+TEMPLATE_ROOTS = [sw.OUTPUT, sw.WF_DIR, Path.home()] + la.env_roots("HUISHI_TEMPLATE_ROOTS")
 
 
 def comfy_status():
@@ -36,6 +43,24 @@ def comfy_status():
                     "vram_total_gb": round((dev.get("vram_total") or 0) / (1024 ** 3), 2)}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+def _provider_options():
+    """给任务页「用哪个模型生成」用：只列已填好 Key（或本机 Ollama）的服务商。"""
+    out = []
+    try:
+        cfg = stx.load_config()
+    except Exception:
+        cfg = {}
+    for key, meta in stx.PROVIDERS.items():
+        pc = cfg.get(key) or {}
+        ready = bool(pc.get("api_key")) if key != "ollama" else True
+        out.append({
+            "key": key, "label": meta.get("label", key), "ready": ready,
+            "model": pc.get("model") or meta.get("model", ""),
+            "needs_key": key != "ollama",
+        })
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -67,6 +92,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_html(self, path: Path):
+        """返回页面 HTML，并把一次性 token 注入 <head>，让页面里的 fetch 自动带上。"""
+        try:
+            data = la.inject_html(path.read_bytes())
+        except Exception:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def read_json(self):
         try:
             n = int(self.headers.get("Content-Length", 0))
@@ -77,12 +116,16 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- GET ----------
     def do_GET(self):
+        ok, why = la.check(self, write=False)
+        if not ok:
+            self.send_json({"ok": False, "error": "forbidden: %s" % why}, 403)
+            return
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         p = u.path
         try:
             if p in ("/", "/index.html"):
-                self.send_file(HTML, "text/html; charset=utf-8")
+                self.send_html(HTML)
             elif p == "/favicon.ico":
                 self.send_response(204); self.end_headers()
             elif p == "/api/overview":
@@ -113,6 +156,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": bool(t), "item": t})
             elif p == "/api/settings/translate":
                 self.send_json({"ok": True, "settings": stx.public_config()})
+            elif p == "/api/tasks/meta":
+                self.send_json({
+                    "ok": True,
+                    "targets": [{"key": k, "label": v["label"], "desc": v["desc"]} for k, v in pg.TARGETS.items()],
+                    "combo_modes": [{"key": k, "label": v} for k, v in stk.COMBO_MODES],
+                    "limits": {"max_combos": stk.MAX_COMBOS, "max_variants": stk.MAX_VARIANTS,
+                               "max_prompts": stk.MAX_PROMPTS, "max_images": stk.MAX_IMAGES,
+                               "max_images_per_prompt": stk.MAX_IMAGES_PER_PROMPT},
+                    "aspects": list(getattr(sw.cr, "ASPECTS", []) or []),
+                    "statuses": [{"key": k, "label": v} for k, v in stk.TASK_STATUS_LABEL.items()],
+                    "providers": _provider_options(),
+                })
+            elif p == "/api/tasks":
+                items = stk.list_tasks(q=(q.get("q", [""])[0] or "").strip(),
+                                       status=(q.get("status", [""])[0] or "").strip())
+                self.send_json({"ok": True, "total": len(items), "items": items})
+            elif re.fullmatch(r"/api/tasks/\d+", p):
+                t = stk.get_task(int(p.rsplit("/", 1)[1]))
+                self.send_json({"ok": bool(t), "item": t, "error": "" if t else "任务不存在"})
             elif p == "/api/batches":
                 self.send_json({"ok": True, "items": RUNNER.list_batches()})
             elif re.fullmatch(r"/api/batches/\d+", p):
@@ -200,6 +262,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
+        ok, why = la.check(self, write=True)
+        if not ok:
+            self.send_json({"ok": False, "error": "forbidden: %s" % why}, 403)
+            return
         u = urllib.parse.urlparse(self.path)
         p = u.path
         try:
@@ -240,8 +306,44 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": bool(item), "error": err, "item": item})
             elif p == "/api/settings/translate":
                 d = self.read_json()
-                stx.save_config(d)
+                try:
+                    stx.save_config(d)
+                except ValueError as e:
+                    self.send_json({"ok": False, "error": str(e)}, 400); return
                 self.send_json({"ok": True, "settings": stx.public_config()})
+            elif p == "/api/tasks/estimate":
+                self.send_json(stk.estimate(self.read_json()))
+            elif p == "/api/tasks":
+                d = self.read_json()
+                item, err = stk.save_task(d)
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/tasks/\d+/delete", p):
+                stk.delete_task(int(p.split("/")[3]))
+                self.send_json({"ok": True})
+            elif re.fullmatch(r"/api/tasks/\d+/generate", p):
+                d = self.read_json()
+                prov = str(d.get("provider") or "").strip().lower() or None
+                if prov and prov not in stx.PROVIDERS:
+                    self.send_json({"ok": False, "error": "未知服务商：%s" % prov, "item": None})
+                    return
+                item, err = stk.generate_prompts(int(p.split("/")[3]), use_llm=bool(d.get("use_llm", True)),
+                                                 provider=prov)
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/tasks/\d+/start", p):
+                item, err = RUNNER.start_task_run(int(p.split("/")[3]))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/tasks/\d+/prompts/add", p):
+                d = self.read_json()
+                item, err = stk.add_prompt(int(p.split("/")[3]), d.get("prompt", ""), d.get("negative", ""),
+                                           d.get("combo_label", "手动添加"))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/tasks/\d+/prompts/\d+/update", p):
+                d = self.read_json()
+                item, err = stk.update_prompt(int(p.split("/")[5]), d.get("prompt"), d.get("negative"))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/tasks/\d+/prompts/\d+/delete", p):
+                ok, err = stk.delete_prompt(int(p.split("/")[5]))
+                self.send_json({"ok": ok, "error": err})
             elif p == "/api/translate/test":
                 self.send_json({"ok": True, **stx.test_translation()})
             elif p == "/api/translate/cache/clear":
@@ -319,7 +421,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, "item": sw.get_workflow(wid)})
             elif re.fullmatch(r"/api/workflows/\d+/template", p):
                 wid = int(p.split("/")[3]); d = self.read_json()
-                item, err = sw.import_template(wid, png_path=d.get("png_path", ""), latest=bool(d.get("latest")),
+                png_path = str(d.get("png_path") or "").strip()
+                if png_path and not la.path_allowed(png_path, TEMPLATE_ROOTS):
+                    self.send_json({"ok": False, "error": "该 PNG 不在允许的目录内（仅限 ComfyUI 输出目录、"
+                                                              "工作流库目录和用户主目录；其他目录请设置环境变量 "
+                                                              "HUISHI_TEMPLATE_ROOTS）", "item": None}, 400)
+                    return
+                item, err = sw.import_template(wid, png_path=png_path, latest=bool(d.get("latest")),
                                                output_nodes=d.get("output_nodes"))
                 self.send_json({"ok": bool(item), "error": err, "item": item})
             elif re.fullmatch(r"/api/workflows/\d+/outputs", p):

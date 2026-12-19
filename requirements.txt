@@ -1,2 +1,2 @@
-pywebview>=6.2.1
+﻿pywebview>=6.0
 Pillow>=10.0

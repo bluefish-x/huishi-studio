@@ -318,35 +318,95 @@ def apply_save_prefix(pr, prefix):
     return removed, changed
 
 
+def _is_index_path(p):
+    return "索引" in p.parts
+
+
+def exact_output_path(filename, subfolder=""):
+    """按 ComfyUI history 给的 subfolder 拼精确路径；命中返回 Path，否则 None。
+
+    这是 O(1) 的快路径。旧实现每次都 OUTPUT.rglob(filename) 全盘递归，
+    output 里有几万张图时每次要扫几秒，而出图流程里每张图都要定位一次。
+    """
+    if not filename:
+        return None
+    sub = (subfolder or "").strip().strip("/\\")
+    cand = (OUTPUT / sub / filename) if sub else (OUTPUT / filename)
+    try:
+        if cand.is_file() and not _is_index_path(cand):
+            return cand
+    except Exception:
+        pass
+    return None
+
+
+def scan_output(filename):
+    """慢路径：全盘递归找同名文件，取 mtime 最新的一个。只在精确路径失败时用。"""
+    if not filename:
+        return None
+    try:
+        hits = [p for p in OUTPUT.rglob(filename) if not _is_index_path(p) and p.is_file()]
+    except Exception:
+        return None
+    if not hits:
+        return None
+    try:
+        return sorted(hits, key=lambda x: x.stat().st_mtime, reverse=True)[0]
+    except Exception:
+        return hits[0]
+
+
+def locate_output(filename, subfolder="", allow_scan=True):
+    """定位一张输出图：先精确路径，失败再（可选）全盘扫描。"""
+    p = exact_output_path(filename, subfolder)
+    if p is not None:
+        return p
+    return scan_output(filename) if allow_scan else None
+
+
+def wait_size_stable(path, tries=20, interval=0.3):
+    """等文件大小稳定（归档器可能正在移动它）。稳定返回 True。"""
+    last = -1
+    for _ in range(tries):
+        try:
+            sz = path.stat().st_size
+        except Exception:
+            return False
+        if sz == last and sz > 0:
+            return True
+        last = sz
+        time.sleep(interval)
+    return False
+
+
 def find_files(images, timeout=25):
+    """按 history 的 images 列表定位本地文件。
+
+    精确路径优先；只有精确路径不存在时才做一次全盘扫描（且整批只扫一次），
+    避免「每张图 × 每 0.5 秒」的全盘递归。
+    """
     found = []
     t0 = time.time()
+    scanned = False
     for im in images:
         fn = im.get("filename")
+        if not fn:
+            continue
         sub = im.get("subfolder", "") or ""
-        cand = OUTPUT / sub / fn if sub else OUTPUT / fn
         target = None
         while time.time() - t0 < timeout:
-            if cand.exists():
-                target = cand
+            target = exact_output_path(fn, sub)
+            if target is not None:
                 break
-            hits = list(OUTPUT.rglob(fn))
-            if hits:
-                target = hits[0]
-                break
+            if not scanned:
+                # 精确路径没有 → 全盘扫一次；扫过就不再重复扫
+                scanned = True
+                target = scan_output(fn)
+                if target is not None:
+                    break
             time.sleep(0.5)
         if target:
-            # 等大小稳定
-            last = -1
-            for _ in range(20):
-                try:
-                    sz = target.stat().st_size
-                except Exception:
-                    break
-                if sz == last and sz > 0:
-                    break
-                last = sz
-                time.sleep(0.3)
+            wait_size_stable(target)
             found.append(target)
     return found
 

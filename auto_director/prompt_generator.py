@@ -32,6 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import local_auth as la  # noqa: E402
 import studio_translate as stx  # noqa: E402
 
 FRAGMENTS_PATH = HERE / "prompt_lab_fragments.json"
@@ -430,9 +431,10 @@ def merge_negative(target, raw, llm_negative=""):
     return ", ".join(out)
 
 
-def _chat_json(system, user, max_tokens=2200):
+def _chat_json(system, user, max_tokens=2200, provider=None):
     text, prov, err = stx.chat_complete(
         system, user, temperature=0.4, max_tokens=max_tokens, json_mode=True, allow_fallback=False,
+        provider=provider,
     )
     if err or not text:
         return None, prov, err or "空响应"
@@ -442,15 +444,16 @@ def _chat_json(system, user, max_tokens=2200):
     return data, prov, ""
 
 
-def _meta():
-    provider, model = "", ""
+def _meta(provider=None):
+    provider_name, model = "", ""
     try:
         cfg = stx.load_config()
-        provider = cfg.get("provider", "")
-        model = (cfg.get("deepseek") or {}).get("model", "")
+        provider_name = str(provider or cfg.get("provider", "") or "")
+        pc = cfg.get(provider_name) or {}
+        model = pc.get("model", "") or (stx.PROVIDERS.get(provider_name) or {}).get("model", "")
     except Exception:
         pass
-    return provider, model
+    return provider_name, model
 
 
 def _fallback_prompt(raw, target, raw_text=""):
@@ -474,6 +477,56 @@ def _fallback_prompt(raw, target, raw_text=""):
     return raw_text
 
 
+def _required_groups(raw, target):
+    required = raw["required_anima"] if target == "anima" else raw["required_krea2"]
+    groups = []
+    for g in required:
+        g = tuple(g)
+        if g and g not in groups:
+            groups.append(g)
+    return groups
+
+
+def _repair_missing(prompt, raw, target):
+    """LLM 只是漏写了锁定标签时，把缺的补回末尾，不必整条作废。
+
+    以前只要少一个锁定项（如 @quasarcake）就把模型输出整条丢掉、改用模板兜底，
+    而模板不翻译 —— 用户看到的就是「不管点哪个按钮都留中文」。
+    """
+    toks = set(tokenize(prompt))
+    add = [" ".join(g) for g in _required_groups(raw, target) if not set(g).issubset(toks)]
+    if not add:
+        return prompt, []
+    return (prompt + ", " + ", ".join(add)).strip(" ,"), add
+
+
+def _translate_cjk(prompt, provider=None):
+    """把提示词里残留的中文片段逐段翻成英文（模板兜底时用）。
+
+    兜底模板只拼片段库内容，库外标签是中文原样保留。逐段翻译既便宜又能命中缓存，
+    比整条丢给 LLM 重写更稳。返回 (新提示词, 错误信息)。
+    """
+    if not _has_cjk(prompt):
+        return prompt, ""
+    parts = [p.strip() for p in str(prompt or "").split(",")]
+    out, errs = [], []
+    for p in parts:
+        if not p or not _has_cjk(p):
+            out.append(p)
+            continue
+        try:
+            zh, _prov, err = stx.translate_ex(p, "zh2en", use_cache=True)
+        except Exception as e:
+            zh, err = "", repr(e)
+        if zh and not _has_cjk(zh):
+            out.append(zh.strip().strip(","))
+        else:
+            out.append(p)
+            if err:
+                errs.append(str(err))
+    return ", ".join(x for x in out if x).strip(" ,"), "；".join(errs[:3])
+
+
 def _validate_single(data, raw, target, raw_text="", allow_cjk=False):
     """返回 (errors, prompt, negative_extra, metrics)。"""
     errors = []
@@ -494,17 +547,11 @@ def _validate_single(data, raw, target, raw_text="", allow_cjk=False):
             errors.append("Krea2 用了 Anima 质量词：" + ", ".join(bad_q))
     if not allow_cjk and _has_cjk(prompt):
         errors.append("提示词里仍出现中文，请翻译成英文")
-    required = raw["required_anima"] if target == "anima" else raw["required_krea2"]
-    groups = []
-    for g in required:
-        g = tuple(g)
-        if g and g not in groups:
-            groups.append(g)
     toks = set(tokenize(prompt))
-    missing = [" ".join(g) for g in groups if not set(g).issubset(toks)]
+    missing = [" ".join(g) for g in _required_groups(raw, target) if not set(g).issubset(toks)]
     if missing:
         errors.append("缺少锁定项/标签：" + "；".join(missing[:6]))
-    metrics = {"length": len(prompt), "required_groups": len(groups)}
+    metrics = {"length": len(prompt), "required_groups": len(_required_groups(raw, target))}
     return errors, prompt, str(data.get("negative") or "").strip(), metrics
 
 
@@ -754,8 +801,9 @@ def combine_groups(groups, fixed_tags="", mode="cartesian", n=8):
     return combos, info, None
 
 
-def _expand_one(index, total, label, raw, target, use_llm=True):
-    provider, model = _meta()
+def _expand_one(index, total, label, raw, target, use_llm=True, variant_no=1, variant_total=1, avoid=None,
+                provider=None):
+    provider_name, model = _meta(provider)
     warnings, fallback, fallback_reason, attempts = [], False, "", 0
     prompt, neg_extra = None, ""
     if use_llm:
@@ -765,23 +813,42 @@ def _expand_one(index, total, label, raw, target, use_llm=True):
             + "【这是第 %d / %d 个组合】%s\n" % (index, total, label)
             + _raw_for_prompt(raw) + "\n"
             + "【通用负面（negative 需包含这些）】" + GENERIC_NEGATIVE[target] + "\n\n"
-            + "只扩写这一个组合，输出 JSON：{\"prompt\":\"...\",\"negative\":\"...\"}"
         )
+        if variant_total > 1:
+            base_user += (
+                "【变体 %d / %d】这是同一个标签组合的第 %d 个版本。\n" % (variant_no, variant_total, variant_no)
+                + "要求：在不改变标签含义的前提下换一个明显不同的写法——"
+                "换构图视角、或换光线氛围、或换细节侧重与修饰词；"
+                "不要只替换一两个词，也不要加入标签里没有的角色或物体。\n"
+            )
+            prev = [str(p or "").strip() for p in (avoid or []) if str(p or "").strip()]
+            if prev:
+                base_user += "【已生成的版本，请明显区别于它们】\n" + "\n".join(
+                    "%d. %s" % (i + 1, p[:600]) for i, p in enumerate(prev)) + "\n"
+        base_user += "只扩写这一个组合，输出 JSON：{\"prompt\":\"...\",\"negative\":\"...\"}"
         feedback = ""
         last_errors = []
         for attempt in range(2):
             attempts += 1
             user = base_user + (("\n\n【上次输出未通过校验，请修正后重新输出】\n" + feedback) if feedback else "")
-            data, prov, err = _chat_json(system, user)
+            data, prov, err = _chat_json(system, user, provider=provider)
             if not data:
                 last_errors = ["LLM 调用失败：" + err]
                 feedback = "\n".join("- " + e for e in last_errors)
                 continue
-            provider = prov or provider
+            provider_name = prov or provider_name
             errs, p, ne, _ = _validate_single(data, raw, target)
             if not errs:
                 prompt, neg_extra = p, ne
                 break
+            # 只是漏了锁定标签：补回末尾即可，不必整条作废重写（重写更贵，且兜底会留中文）
+            if all(e.startswith("缺少锁定项/标签") for e in errs):
+                p2, added = _repair_missing(p, raw, target)
+                errs2, p3, ne2, _ = _validate_single({"prompt": p2, "negative": ne}, raw, target)
+                if not errs2:
+                    prompt, neg_extra = p3, ne2
+                    warnings.append("已自动补回模型漏写的锁定标签：" + "；".join(added[:4]))
+                    break
             last_errors = errs
             feedback = "\n".join("- " + e for e in errs)
         if prompt is None:
@@ -790,24 +857,49 @@ def _expand_one(index, total, label, raw, target, use_llm=True):
             warnings.extend(last_errors)
             prompt = _fallback_prompt(raw, target)
             if _has_cjk(prompt):
-                warnings.append("兜底提示词含未翻译中文")
+                fixed, terr = _translate_cjk(prompt)
+                if not _has_cjk(fixed):
+                    prompt = fixed
+                    warnings.append("模型不可用，已用翻译接口补译中文标签")
+                else:
+                    warnings.append("兜底提示词含未翻译中文" + ("（翻译接口也失败：%s）" % terr if terr else ""))
     else:
         fallback = True
         fallback_reason = "按设置使用模板兜底"
         prompt = _fallback_prompt(raw, target)
+        if _has_cjk(prompt):
+            fixed, terr = _translate_cjk(prompt)
+            if not _has_cjk(fixed):
+                prompt = fixed
+                fallback_reason = "按设置使用模板兜底（中文标签已用翻译接口补译）"
+            else:
+                warnings.append("模板提示词含未翻译中文" + ("（翻译接口失败：%s）" % terr if terr else ""))
 
     return {
         "index": index, "label": label, "prompt": prompt,
         "negative": merge_negative(target, raw, neg_extra),
         "fallback": fallback, "fallback_reason": fallback_reason, "attempts": attempts,
         "warnings": warnings, "raw": public_raw(raw),
+        "variant_no": variant_no, "variant_total": variant_total,
+        "provider": provider_name,
     }
 
 
-def batch(groups_text="", fixed_tags="", target="anima", mode="cartesian", n=8, use_llm=True, matrix=None):
+def batch(groups_text="", fixed_tags="", target="anima", mode="cartesian", n=8, use_llm=True, matrix=None,
+          variants=1, provider=None):
+    """批量组合并扩写。
+
+    variants > 1 时，每个标签组合会生成多个写法不同的版本（同一组合的第 2 个及以后的版本
+    会把前面已生成的版本作为「请明显区别于它们」的上下文）。items 里用 combo_index /
+    variant_no 标明归属。
+    """
     target = str(target or "anima").lower()
     if target not in TARGETS:
         return {"ok": False, "error": "未知目标：%s（可选 anima / krea2）" % target}
+    try:
+        variants = max(1, min(20, int(variants or 1)))
+    except Exception:
+        variants = 1
     if matrix is not None:
         groups = matrix_to_groups(matrix)
         combos, info, err = combine_groups(groups, fixed_tags, mode, n)
@@ -815,25 +907,58 @@ def batch(groups_text="", fixed_tags="", target="anima", mode="cartesian", n=8, 
         combos, info, err = combine(groups_text, fixed_tags, mode, n)
     if err:
         return {"ok": False, "error": err}
-    provider, model = _meta()
+    provider_name, model = _meta(provider)
     warnings = list(info.get("warnings") or [])
     items = []
-    if use_llm and len(combos) > 1:
-        # 3 路并发；输出顺序按 index 固定
-        with ThreadPoolExecutor(max_workers=3) as ex:
-            futs = [ex.submit(_expand_one, i + 1, len(combos), c["label"], c["raw"], target, True)
-                    for i, c in enumerate(combos)]
-            for f in futs:
-                items.append(f.result())
+
+    if variants <= 1:
+        if use_llm and len(combos) > 1:
+            # 3 路并发；输出顺序按 index 固定
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                futs = [ex.submit(_expand_one, i + 1, len(combos), c["label"], c["raw"], target, True,
+                                  provider=provider)
+                        for i, c in enumerate(combos)]
+                for f in futs:
+                    items.append(f.result())
+        else:
+            for i, c in enumerate(combos):
+                items.append(_expand_one(i + 1, len(combos), c["label"], c["raw"], target, use_llm,
+                                         provider=provider))
     else:
-        for i, c in enumerate(combos):
-            items.append(_expand_one(i + 1, len(combos), c["label"], c["raw"], target, use_llm))
-    items.sort(key=lambda x: x["index"])
+        # 组合之间并行（3 路），但同一组合内的变体必须串行：后一个版本要看到前面已生成的
+        # 版本才能保证写得不一样。
+        def _one_combo(i_c):
+            i, c = i_c
+            made, out = [], []
+            for v in range(1, variants + 1):
+                it = _expand_one(i + 1, len(combos), c["label"], c["raw"], target, use_llm,
+                                 variant_no=v, variant_total=variants, avoid=made, provider=provider)
+                made.append(it.get("prompt") or "")
+                out.append(it)
+            return out
+
+        pairs = list(enumerate(combos))
+        if use_llm and len(pairs) > 1:
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                for out in ex.map(_one_combo, pairs):
+                    items.extend(out)
+        else:
+            for p in pairs:
+                items.extend(_one_combo(p))
+
     for it in items:
+        it["combo_index"] = it["index"]
+    items.sort(key=lambda x: (x.get("combo_index", 0), x.get("variant_no", 1)))
+    for n_i, it in enumerate(items, 1):
+        it["index"] = n_i
+    for it in items:
+        tag = "第 %d 条" % it["index"]
+        if it.get("variant_total", 1) > 1:
+            tag += "（组合 %d 变体 %d）" % (it.get("combo_index", 0), it.get("variant_no", 1))
         if it["fallback"]:
-            warnings.append("第 %d 条使用模板兜底：%s" % (it["index"], it["fallback_reason"]))
+            warnings.append("%s使用模板兜底：%s" % (tag, it["fallback_reason"]))
         if it["warnings"]:
-            warnings.extend("第 %d 条：%s" % (it["index"], w) for w in it["warnings"])
+            warnings.extend("%s：%s" % (tag, w) for w in it["warnings"])
     # 去重 warnings 保序
     seen, w2 = set(), []
     for w in warnings:
@@ -841,10 +966,11 @@ def batch(groups_text="", fixed_tags="", target="anima", mode="cartesian", n=8, 
             seen.add(w); w2.append(w)
     return {
         "ok": True, "mode": "batch", "target": target, "target_label": TARGETS[target]["label"],
-        "provider": provider, "model": model, "combo_mode": info["mode"],
+        "provider": provider_name, "model": model, "combo_mode": info["mode"],
         "group_count": info["group_count"], "raw_total": info["raw_total"],
         "unique": info["unique"], "duplicates_removed": info["duplicates_removed"],
         "groups": info["groups"], "fixed_tags": info["fixed_tags"],
+        "variants": variants, "combo_total": len(combos), "prompt_total": len(items),
         "warnings": w2, "items": items, "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
@@ -915,10 +1041,14 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        ok, why = la.check(self, write=False)
+        if not ok:
+            self._send({"ok": False, "error": "forbidden: %s" % why}, 403)
+            return
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             try:
-                data = HTML_PATH.read_bytes()
+                data = la.inject_html(HTML_PATH.read_bytes())
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -958,6 +1088,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        ok, why = la.check(self, write=True)
+        if not ok:
+            self._send({"ok": False, "error": "forbidden: %s" % why}, 403)
+            return
         path = self.path.split("?", 1)[0]
         try:
             data = self._read_json()

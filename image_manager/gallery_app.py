@@ -33,11 +33,15 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def server_ready():
-    try:
-        with OPENER.open(URL + "api/facets", timeout=1.0) as r:
-            return r.status == 200
-    except Exception:
-        return False
+    """健康检查。优先打轻量的 /api/ping（不触发任何数据库查询）；
+    如果对面是还没升级的旧服务（没有 ping），回退到 /api/facets。"""
+    for ep in ("api/ping", "api/facets"):
+        try:
+            with OPENER.open(URL + ep, timeout=1.0) as r:
+                return r.status == 200
+        except Exception:
+            continue
+    return False
 
 
 def ensure_index():
@@ -130,12 +134,14 @@ class AppApi:
 
     def __init__(self):
         self._on_top = False
-        self._window = None
+        # 注意：这里必须是 _win，不能叫 _window —— 同名的 _window() 方法会被它覆盖，
+        # 之前就是因为这个导致 set_on_top() 里 self._window() 抛 TypeError 被静默吞掉。
+        self._win = None
 
     def pick_image(self):
         """打开原生文件选择器，返回所选图片的绝对路径；取消返回 None。"""
         try:
-            win = self._window or (webview.windows[0] if getattr(webview, "windows", None) else None)
+            win = self._win or (webview.windows[0] if getattr(webview, "windows", None) else None)
             if win is None:
                 return None
             try:
@@ -152,24 +158,27 @@ class AppApi:
             if isinstance(res, (list, tuple)):
                 return str(res[0]) if res else None
             return str(res)
-        except Exception:
+        except Exception as e:
+            print("[AppApi] pick_image 失败：%r" % (e,), file=sys.stderr)
             return None
 
-    def _window(self):
+    def _find_hwnd(self):
         try:
             import ctypes
             user32 = ctypes.windll.user32
             user32.FindWindowW.restype = ctypes.c_void_p
             user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
             return user32.FindWindowW(None, "绘世图片库")
-        except Exception:
+        except Exception as e:
+            print("[AppApi] _find_hwnd 失败：%r" % (e,), file=sys.stderr)
             return None
 
     def set_on_top(self, on=True):
         try:
             import ctypes
-            hwnd = self._window()
+            hwnd = self._find_hwnd()
             if not hwnd:
+                print("[AppApi] set_on_top：找不到窗口句柄", file=sys.stderr)
                 return False
             on = bool(on)
             user32 = ctypes.windll.user32
@@ -178,7 +187,8 @@ class AppApi:
             user32.SetWindowPos(hwnd, after, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
             self._on_top = on
             return on
-        except Exception:
+        except Exception as e:
+            print("[AppApi] set_on_top 失败：%r" % (e,), file=sys.stderr)
             return False
 
     def is_on_top(self):
@@ -204,7 +214,7 @@ def main():
         confirm_close=False,
         js_api=api,
     )
-    api._window = window
+    api._win = window
     storage = HERE / "webview_data"
     storage.mkdir(exist_ok=True)
     icon = HERE / "gallery.ico"

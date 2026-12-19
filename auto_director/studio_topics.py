@@ -120,8 +120,8 @@ def _migrate(con):
 
 def connect():
     con = sw.connect()
-    con.executescript(SCHEMA)
-    _migrate(con)
+    sw.ensure_schema(con, "topics", SCHEMA, _migrate,
+                     tables=("topics", "assets", "topic_assets", "variants"))
     return con
 
 
@@ -332,9 +332,9 @@ def _compose_both(topic, by_role, scene=None, action=None, shot=None):
             "extra": (topic.get("extra_prompt_zh" if lang == "zh" else "extra_prompt") or ""),
         }
         tpl = topic.get("prompt_template") or DEFAULT_TEMPLATE
-        s = tpl
-        for k, v in comps.items():
-            s = s.replace("{" + k + "}", v)
+        # 单次正则替换：逐个 str.replace 会把素材提示词里恰好含 "{style}" 之类的文本
+        # 当成占位符二次替换掉。re.sub 扫一遍原文，替换结果不再参与匹配。
+        s = re.sub(r"\{([a-z_]+)\}", lambda m: comps.get(m.group(1), m.group(0)), tpl)
         return _clean_prompt(s)
     return make("zh"), make("en")
 
@@ -528,8 +528,7 @@ def list_topics(q="", status="", favorite=False, con=None):
         d.pop("asset_groups", None)
         d.pop("variants", None)
         out.append(d)
-    out.sort(key=lambda x: (0 if x["favorite"] else 1, x["updated_at"] or "", -x["id"]), reverse=False)
-    # 上面按 (favorite asc, updated_at asc, -id) 会旧在前；改成收藏优先、新在前
+    # 收藏优先，其次按 id 倒序（新的在前）
     out.sort(key=lambda x: (0 if x["favorite"] else 1, -(int(x["id"]))), reverse=False)
     if own:
         con.close()
@@ -582,6 +581,8 @@ def save_topic(data, con=None, regen=False):
         return None, "每轮张数/总轮数必须是整数"
     aspect = str(data.get("aspect", "") or "").strip()
     if aspect and aspect not in sw.cr.ASPECTS:
+        if own:
+            con.close()
         return None, "不支持的比例：%s" % aspect
     seed_mode = data.get("seed_mode", "")
     if seed_mode not in ("random", "fixed", "list"):

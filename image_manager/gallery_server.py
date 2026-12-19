@@ -26,6 +26,8 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+import local_auth as la
+
 HERE = Path(__file__).resolve().parent
 OUTPUT = Path(r"D:\AI\ComfyUI\ComfyUI\output")
 INDEX_DIR = OUTPUT / "索引"
@@ -41,6 +43,8 @@ SPLIT_ROOT = HERE / "切图结果"
 SPLIT_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 SPLIT_EXTS_DESC = "PNG / JPG / JPEG / WebP / BMP"
 SPLIT_MAX_BYTES = 200 * 1024 * 1024
+# /api/split 允许读取的目录（防任意本地文件读取）。需要别的目录时设 HUISHI_SPLIT_ROOTS
+SPLIT_ALLOWED_ROOTS = [OUTPUT, SPLIT_ROOT, Path.home()] + la.env_roots("HUISHI_SPLIT_ROOTS")
 LIST_FIELDS = ["id", "path", "name", "folder", "size", "mtime", "width", "height", "model", "loras",
                "lora_names", "project", "character", "tags", "rating", "status", "note", "has_meta", "seed"]
 
@@ -48,7 +52,17 @@ LIST_FIELDS = ["id", "path", "name", "folder", "size", "mtime", "width", "height
 def db():
     con = sqlite3.connect(str(DB), timeout=10)
     con.row_factory = sqlite3.Row
+    try:
+        # WAL：索引重建/打分写入与列表查询互不阻塞
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA busy_timeout=10000")
+    except Exception:
+        pass
     return con
+
+
+# facets 结果缓存：按「行数 + 最大 id + 最新 updated_at」指纹失效
+_FACETS_CACHE = {}
 
 
 def row_summary(r):
@@ -234,10 +248,33 @@ def make_thumb(src: Path, dst: Path):
             im = im.convert("RGB")
         im.thumbnail((420, 420), Image.LANCZOS)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        im.save(dst, "JPEG", quality=82, optimize=True)
+        # 先写临时文件再原子替换：并发请求或中途失败都不会让浏览器读到半张图
+        tmp = dst.with_name(dst.stem + ".%d.tmp" % threading.get_ident())
+        try:
+            im.save(tmp, "JPEG", quality=82, optimize=True)
+            os.replace(tmp, dst)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except Exception:
+                    pass
         return True
     except Exception:
         return False
+
+
+# 缩略图按 id 加锁：同一张图被多个请求同时命中时只生成一次
+_THUMB_LOCKS = {}
+_THUMB_LOCKS_GUARD = threading.Lock()
+
+
+def _thumb_lock(iid):
+    with _THUMB_LOCKS_GUARD:
+        lk = _THUMB_LOCKS.get(iid)
+        if lk is None:
+            lk = _THUMB_LOCKS[iid] = threading.Lock()
+        return lk
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -257,21 +294,82 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_file(self, path: Path, ctype=None, cache=True):
+        """发送文件：分块流式 + Range + 基于 mtime/size 的 ETag 协商缓存。
+
+        旧实现有两个问题：一是整文件读进内存（200MB 切图会炸内存），二是
+        `max-age=604800` 但 URL 里没有版本号——图片被重新生成或归档移动后，
+        浏览器七天内一直显示旧图。现在改成 no-cache + ETag：内容变了 ETag 就变，
+        浏览器会重新拉；没变则回 304 不传正文，既不占带宽也不会显示旧图。
+        """
         try:
-            data = path.read_bytes()
+            st = path.stat()
         except Exception:
             self.send_error(404)
             return
         ctype = ctype or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
+        size = st.st_size
+        etag = '"%x-%x"' % (st.st_mtime_ns, size)
+
         if cache:
-            self.send_header("Cache-Control", "public, max-age=604800")
+            inm = self.headers.get("If-None-Match", "") or ""
+            if etag in [x.strip() for x in inm.split(",")]:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                return
+
+        start, end, partial = 0, size - 1, False
+        rng = self.headers.get("Range", "") or ""
+        if rng.startswith("bytes=") and size > 0:
+            try:
+                spec = rng[6:].split(",")[0].strip()
+                a, _, b = spec.partition("-")
+                if a:
+                    start = int(a)
+                    end = int(b) if b else size - 1
+                else:
+                    start = max(0, size - int(b))
+                    end = size - 1
+                if start > end or start >= size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % size)
+                    self.end_headers()
+                    return
+                end = min(end, size - 1)
+                partial = True
+            except Exception:
+                start, end, partial = 0, size - 1, False
+
+        length = 0 if size == 0 else end - start + 1
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        if partial:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        if cache:
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
         else:
             self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
+        if length <= 0:
+            return
+        try:
+            with open(path, "rb") as f:
+                f.seek(start)
+                left = length
+                while left > 0:
+                    chunk = f.read(min(262144, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # 浏览器中途取消（切页/关标签），正常现象
+        except Exception:
+            pass
 
     def read_json(self):
         try:
@@ -281,17 +379,38 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def send_html(self, path: Path):
+        """返回页面 HTML，并把一次性 token 注入 <head>，让页面里的 fetch 自动带上。"""
+        try:
+            data = la.inject_html(path.read_bytes())
+        except Exception:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     # ---------- GET ----------
     def do_GET(self):
+        ok, why = la.check(self, write=False)
+        if not ok:
+            self.send_json({"ok": False, "error": "forbidden: %s" % why}, 403)
+            return
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         path = u.path
         try:
             if path == "/" or path == "/index.html":
-                self.send_file(HTML, "text/html; charset=utf-8", cache=False)
+                self.send_html(HTML)
             elif path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
+            elif path == "/api/ping":
+                # 轻量健康检查：不做任何查询，供 gallery_app.server_ready() 用
+                self.send_json({"ok": True})
             elif path == "/api/facets":
                 self.api_facets()
             elif path == "/api/images":
@@ -311,33 +430,53 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def api_facets(self):
+        """筛选项统计。
+
+        旧实现把整表所有行读进 Python 再聚合（几万张图时每次几秒，而且
+        gallery_app.server_ready() 拿它做健康检查，启动时会连着触发几十次）。
+        现在：单值字段走 SQL GROUP BY，多值字段（model/lora/tags）只取这三列做拆分，
+        并且整个结果按「行数 + 最大 id + 最新更新时间」指纹缓存，指纹不变直接复用。
+        """
         con = db()
         try:
-            rows = con.execute("SELECT model, lora_names, project, character, tags, status, folder, rating FROM images").fetchall()
+            fp = con.execute("SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(MAX(updated_at),'') FROM images").fetchone()
+            fingerprint = (fp[0], fp[1], fp[2])
+            if _FACETS_CACHE.get("key") == fingerprint:
+                self.send_json(_FACETS_CACHE["value"])
+                return
+            total = fp[0]
+            # 单值字段：交给 SQL 聚合
+            def group(col, extra=""):
+                sql = ("SELECT TRIM(%s) AS v, COUNT(*) AS n FROM images WHERE COALESCE(%s,'') <> ''%s "
+                       "GROUP BY TRIM(%s)" % (col, col, extra, col))
+                return {r["v"]: r["n"] for r in con.execute(sql) if r["v"]}
+            projects = group("project")
+            characters = group("character")
+            folders = group("folder")
+            statuses = group("status")
+            rating_stats = {"unrated": 0, "rated": 0, "stars": {str(i): 0 for i in range(1, 6)}}
+            for r in con.execute("SELECT COALESCE(rating,0) AS rv, COUNT(*) AS n FROM images GROUP BY COALESCE(rating,0)"):
+                rv, n = int(r["rv"] or 0), int(r["n"] or 0)
+                if rv > 0:
+                    rating_stats["rated"] += n
+                    rating_stats["stars"][str(max(1, min(rv, 5)))] += n
+                else:
+                    rating_stats["unrated"] += n
+            # 多值字段：只取这三列，拆分仍需 Python，但传输量小得多
+            models, loras, tags = {}, {}, {}
+            for r in con.execute("SELECT model, lora_names, tags FROM images "
+                                 "WHERE COALESCE(model,'')<>'' OR COALESCE(lora_names,'')<>'' OR COALESCE(tags,'')<>''"):
+                for m in [x.strip() for x in (r["model"] or "").split(",") if x.strip()]:
+                    models[m] = models.get(m, 0) + 1
+                for l in [x for x in (r["lora_names"] or "").split("|") if x]:
+                    loras[l] = loras.get(l, 0) + 1
+                for t in [x.strip() for x in (r["tags"] or "").replace("，", ",").split(",") if x.strip()]:
+                    tags[t] = tags.get(t, 0) + 1
         finally:
             con.close()
-        models, loras, projects, characters, tags, folders, statuses = {}, {}, {}, {}, {}, {}, {}
-        rating_stats = {"unrated": 0, "rated": 0, "stars": {str(i): 0 for i in range(1, 6)}}
-        for r in rows:
-            for m in [x.strip() for x in (r["model"] or "").split(",") if x.strip()]:
-                models[m] = models.get(m, 0) + 1
-            for l in [x for x in (r["lora_names"] or "").split("|") if x]:
-                loras[l] = loras.get(l, 0) + 1
-            for key, bucket in (("project", projects), ("character", characters), ("status", statuses), ("folder", folders)):
-                v = (r[key] or "").strip()
-                if v:
-                    bucket[v] = bucket.get(v, 0) + 1
-            for t in [x.strip() for x in (r["tags"] or "").replace("，", ",").split(",") if x.strip()]:
-                tags[t] = tags.get(t, 0) + 1
-            rv = int(r["rating"] or 0)
-            if rv > 0:
-                rating_stats["rated"] += 1
-                rating_stats["stars"][str(max(1, min(rv, 5)))] += 1
-            else:
-                rating_stats["unrated"] += 1
         status_order = {s: i for i, s in enumerate(STATUSES)}
-        self.send_json({
-            "total": len(rows),
+        value = {
+            "total": total,
             "rating_stats": rating_stats,
             "models": sorted(models.items(), key=lambda kv: (-kv[1], kv[0])),
             "loras": sorted(loras.items(), key=lambda kv: (-kv[1], kv[0])),
@@ -346,7 +485,10 @@ class Handler(BaseHTTPRequestHandler):
             "tags": sorted(tags.items(), key=lambda kv: (-kv[1], kv[0]))[:80],
             "folders": sorted(folders.items(), key=lambda kv: (-kv[1], kv[0])),
             "statuses": sorted([(s, statuses.get(s, 0)) for s in statuses], key=lambda kv: status_order.get(kv[0], 99)),
-        })
+        }
+        _FACETS_CACHE["key"] = fingerprint
+        _FACETS_CACHE["value"] = value
+        self.send_json(value)
 
     def api_images(self, q):
         def one(k):
@@ -412,12 +554,36 @@ class Handler(BaseHTTPRequestHandler):
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY " + order
+
+        # 分页：limit=0（默认）表示全部，兼容旧行为；前端会传 limit 做分批加载
+        try:
+            limit = max(0, min(2000, int(one("limit") or 0)))
+        except Exception:
+            limit = 0
+        try:
+            offset = max(0, int(one("offset") or 0))
+        except Exception:
+            offset = 0
+
         con = db()
         try:
-            rows = con.execute(sql, args).fetchall()
+            # total 用 COUNT(*) 单独查，不受 limit 影响，前端据此判断还有没有下一页
+            count_sql = "SELECT COUNT(*) FROM images"
+            if where:
+                count_sql += " WHERE " + " AND ".join(where)
+            total = con.execute(count_sql, args).fetchone()[0]
+            if limit:
+                sql += " LIMIT ? OFFSET ?"
+                rows = con.execute(sql, args + [limit, offset]).fetchall()
+            else:
+                rows = con.execute(sql, args).fetchall()
         finally:
             con.close()
-        self.send_json({"ok": True, "total": len(rows), "items": [row_summary(r) for r in rows]})
+        self.send_json({
+            "ok": True, "total": total, "offset": offset, "limit": limit,
+            "has_more": bool(limit) and (offset + len(rows)) < total,
+            "items": [row_summary(r) for r in rows],
+        })
 
     def api_image(self, q):
         try:
@@ -452,16 +618,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         THUMBS.mkdir(parents=True, exist_ok=True)
         dst = THUMBS / (str(r["id"]) + ".jpg")
-        try:
-            need = (not dst.exists()) or dst.stat().st_mtime < src.stat().st_mtime
-        except Exception:
-            need = True
-        if need and not make_thumb(src, dst):
-            self.send_error(500); return
+        with _thumb_lock(r["id"]):
+            try:
+                need = (not dst.exists()) or dst.stat().st_mtime < src.stat().st_mtime
+            except Exception:
+                need = True
+            if need and not make_thumb(src, dst):
+                self.send_error(500); return
         self.send_file(dst, "image/jpeg", cache=True)
 
     # ---------- POST ----------
     def do_POST(self):
+        ok, why = la.check(self, write=True)
+        if not ok:
+            self.send_json({"ok": False, "error": "forbidden: %s" % why}, 403)
+            return
         u = urllib.parse.urlparse(self.path)
         try:
             if u.path == "/api/update":
@@ -532,6 +703,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path:
                 src = Path(path).expanduser()
+                if not la.path_allowed(src, SPLIT_ALLOWED_ROOTS):
+                    raise ValueError("该路径不在允许的目录内（仅限 ComfyUI 输出目录、切图结果目录和用户主目录；"
+                                     "其他目录请设置环境变量 HUISHI_SPLIT_ROOTS）")
                 if not src.is_file():
                     raise ValueError(f"找不到图片：{path}")
                 if src.suffix.lower() not in SPLIT_EXTS:

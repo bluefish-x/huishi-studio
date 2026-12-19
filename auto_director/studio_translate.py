@@ -12,6 +12,7 @@ import re
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -26,6 +27,7 @@ PROMPT_VER = "v4"
 PROVIDERS = {
     "deepseek": {"label": "DeepSeek API", "base_url": "https://api.deepseek.com", "model": "deepseek-chat"},
     "ark": {"label": "豆包 / 火山方舟 API", "base_url": "https://ark.cn-beijing.volces.com/api/v3", "model": ""},
+    "hunyuan": {"label": "腾讯混元（OpenAI 兼容）", "base_url": "https://api.hunyuan.cloud.tencent.com/v1", "model": "hunyuan-turbos-latest"},
     "openai": {"label": "通用 OpenAI 兼容", "base_url": "https://api.openai.com/v1", "model": "gpt-4o-mini"},
     "ollama": {"label": "本机 Ollama", "base_url": "http://127.0.0.1:11434", "model": "qwen2.5:3b"},
 }
@@ -34,6 +36,7 @@ DEFAULT_CONFIG = {
     "fallback_ollama": True,
     "deepseek": {"api_key": "", "base_url": "https://api.deepseek.com", "model": "deepseek-chat"},
     "ark": {"api_key": "", "base_url": "https://ark.cn-beijing.volces.com/api/v3", "model": ""},
+    "hunyuan": {"api_key": "", "base_url": "https://api.hunyuan.cloud.tencent.com/v1", "model": "hunyuan-turbos-latest"},
     "openai": {"api_key": "", "base_url": "https://api.openai.com/v1", "model": "gpt-4o-mini"},
     "ollama": {"base_url": "http://127.0.0.1:11434", "model": "qwen2.5:3b"},
 }
@@ -79,16 +82,30 @@ def load_config():
     return cfg
 
 
+def _valid_base_url(u):
+    u = str(u or "").strip()
+    if not u:
+        return False
+    try:
+        p = urllib.parse.urlsplit(u)
+    except Exception:
+        return False
+    return p.scheme in ("http", "https") and bool(p.netloc)
+
+
 def save_config(patch):
     cfg = load_config()
     for k, v in (patch or {}).items():
         if k in ("provider", "fallback_ollama"):
             cfg[k] = v
-        elif k in ("deepseek", "ark", "openai", "ollama") and isinstance(v, dict):
+        elif k in tuple(PROVIDERS) and isinstance(v, dict):
             cur = cfg.get(k, {})
             for kk, vv in v.items():
                 if kk == "api_key" and not str(vv or "").strip():
                     continue  # 留空 = 保持原有 Key
+                if kk == "base_url" and not _valid_base_url(vv):
+                    # base_url 决定 API Key 会发到哪台服务器，必须是合法的 http(s) 地址
+                    raise ValueError("Base URL 无效（必须是 http:// 或 https:// 开头的完整地址）：%r" % (vv,))
                 cur[kk] = vv
             cfg[k] = cur
     if cfg.get("provider") not in PROVIDERS:
@@ -98,19 +115,15 @@ def save_config(patch):
 
 
 def mask_key(k):
-    k = str(k or "")
-    if not k:
-        return ""
-    if len(k) <= 8:
-        return "已设置"
-    return k[:3] + "…" + k[-4:]
+    """只回「是否已配置」，不回任何片段——避免前端接口泄露 Key 的前 3 后 4 位。"""
+    return "已设置" if str(k or "").strip() else ""
 
 
 def public_config():
     cfg = load_config()
     out = {"provider": cfg.get("provider", "deepseek"), "fallback_ollama": bool(cfg.get("fallback_ollama", True)),
            "providers": {k: v["label"] for k, v in PROVIDERS.items()}}
-    for p in ("deepseek", "ark", "openai", "ollama"):
+    for p in PROVIDERS:
         c = cfg.get(p, {})
         out[p] = {
             "base_url": c.get("base_url", ""), "model": c.get("model", ""),
@@ -273,7 +286,7 @@ def _now():
 
 def _connect():
     con = sw.connect()
-    con.executescript(SCHEMA)
+    sw.ensure_schema(con, "translate", SCHEMA, tables=("translations",))
     return con
 
 
@@ -289,10 +302,17 @@ def _call_provider(provider, text, direction, glossary, cfg):
     return _clean(out), err
 
 
-def chat_complete(system, user, temperature=0.5, max_tokens=2200, json_mode=True, allow_fallback=False):
-    """通用对话补全（AI 补全课题用）。返回 (文本, 实际服务商, 错误)。默认只用主服务商（DeepSeek），保证 JSON 质量。"""
+def chat_complete(system, user, temperature=0.5, max_tokens=2200, json_mode=True, allow_fallback=False,
+                  provider=None):
+    """通用对话补全（AI 补全课题用）。返回 (文本, 实际服务商, 错误)。
+
+    provider 传入时本次调用强制用它（任务页的「用哪个模型生成」选择器），
+    不传则用配置里的主服务商。默认不启用备用链，保证 JSON 质量。
+    """
     cfg = load_config()
-    primary = cfg.get("provider", "deepseek")
+    primary = str(provider or cfg.get("provider", "deepseek") or "deepseek").lower()
+    if primary not in PROVIDERS:
+        return "", "", "未知服务商：%s" % primary
     chain = [primary]
     if allow_fallback and primary != "ollama" and cfg.get("fallback_ollama", True):
         chain.append("ollama")
@@ -339,30 +359,35 @@ def translate_ex(text, direction="zh2en", glossary="", use_cache=True):
     if primary != "ollama" and cfg.get("fallback_ollama", True):
         chain.append("ollama")
     errors = []
-    con = _connect()
-    try:
-        for prov in chain:
-            pc = cfg.get(prov, {})
-            model = pc.get("model", "") or PROVIDERS.get(prov, {}).get("model", "")
-            key = _key(prov, model, direction, text, glossary)
-            if use_cache:
+    for prov in chain:
+        pc = cfg.get(prov, {})
+        model = pc.get("model", "") or PROVIDERS.get(prov, {}).get("model", "")
+        key = _key(prov, model, direction, text, glossary)
+        if use_cache:
+            # 只在查缓存时短暂持连接，绝不带着连接等 LLM（最长 180s）——那会堵住其他写操作
+            con = _connect()
+            try:
                 r = con.execute("SELECT dst FROM translations WHERE key=?", (key,)).fetchone()
-                if r and r["dst"]:
-                    return r["dst"], prov, ""
-            out, err = _call_provider(prov, text, direction, glossary, cfg)
-            if out:
+            finally:
+                con.close()
+            if r and r["dst"]:
+                return r["dst"], prov, ""
+        out, err = _call_provider(prov, text, direction, glossary, cfg)
+        if out:
+            try:
+                con = _connect()
                 try:
                     con.execute(
                         "INSERT OR REPLACE INTO translations (key,direction,src,dst,provider,created_at) VALUES (?,?,?,?,?,?)",
                         (key, direction, text[:4000], out[:8000], "%s:%s" % (prov, model), _now()))
                     con.commit()
-                except Exception:
-                    pass
-                return out, prov, ""
-            errors.append("%s: %s" % (PROVIDERS.get(prov, {}).get("label", prov), err))
-        return "", "", "；".join(errors)
-    finally:
-        con.close()
+                finally:
+                    con.close()
+            except Exception:
+                pass
+            return out, prov, ""
+        errors.append("%s: %s" % (PROVIDERS.get(prov, {}).get("label", prov), err))
+    return "", "", "；".join(errors)
 
 
 def translate(text, direction="zh2en", glossary="", use_cache=True):

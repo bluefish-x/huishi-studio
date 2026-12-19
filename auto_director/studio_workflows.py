@@ -4,10 +4,12 @@
 import copy
 import hashlib
 import json
+import os
 import random
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -62,10 +64,61 @@ def now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def connect():
-    con = sqlite3.connect(str(DB), timeout=15)
+_INIT_LOCK = threading.Lock()
+_INIT_DONE = set()
+
+
+def _open(path=None):
+    """打开一个连接并设好 PRAGMA。WAL 让读写不互相阻塞（翻译/出图会并发读写）。"""
+    con = sqlite3.connect(str(path or DB), timeout=15)
     con.row_factory = sqlite3.Row
-    con.executescript(SCHEMA)
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("PRAGMA busy_timeout=15000")
+    except Exception:
+        pass
+    return con
+
+
+def ensure_schema(con, key, schema, migrate=None, tables=()):
+    """建表 + 迁移，进程内每个 key 只跑一次。
+
+    旧实现每次 connect() 都 executescript(SCHEMA) 并跑一遍 PRAGMA 检查，而出图流程
+    里每张图要开关 4~6 次连接，等于每张图都重跑十几次建表语句。schema 都是
+    CREATE TABLE IF NOT EXISTS，重复执行没有副作用，但白占锁和时间。
+
+    命中缓存后再核对 tables 里的表确实存在——库被删掉重建、换库路径时缓存自动失效。
+    不用文件大小做指纹：WAL 模式下数据先写 -wal，主文件大小滞后，建表前后读到的
+    值可能相同或来回跳，会造成无谓重跑或漏建。
+    """
+    full_key = (key, str(DB))
+
+    def _ready():
+        try:
+            have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        except Exception:
+            return False
+        return all(t in have for t in tables) if tables else bool(have)
+
+    if full_key in _INIT_DONE and _ready():
+        return
+    with _INIT_LOCK:
+        if full_key in _INIT_DONE and _ready():
+            return
+        con.executescript(schema)
+        if migrate:
+            try:
+                migrate(con)
+            except Exception:
+                pass
+        con.commit()
+        _INIT_DONE.add(full_key)
+
+
+def connect():
+    con = _open()
+    ensure_schema(con, "workflows", SCHEMA, tables=("workflows",))
     return con
 
 

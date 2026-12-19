@@ -254,8 +254,10 @@
 <script>
 const $ = id => document.getElementById(id);
 const STATUS = {raw:'原始', selected:'精选', rejected:'废片', exported:'已导出', archive:'归档'};
+const PAGE_SIZE = 200;
 const state = { items: [], facets: null, view: [], current: null, idx: -1, editRating: 0, searchTimer: null, loading: false,
-  saveTimer: null, autoNext: localStorage.getItem('galleryAutoNext') !== '0' };
+  saveTimer: null, autoNext: localStorage.getItem('galleryAutoNext') !== '0',
+  total: 0, hasMore: false, loadingMore: false };
 
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function toast(msg, ms=2200){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'), ms); }
@@ -319,19 +321,51 @@ function buildQuery(){
   return p.toString();
 }
 
-async function loadImages(){
+async function loadImages(windowSize){
   if(state.loading) return;
+  // loadImages 也被直接当事件处理器用（addEventListener('change', loadImages)），
+  // 那时第一个参数是事件对象，必须丢弃，否则会被当成窗口大小
+  if(typeof windowSize !== 'number') windowSize = 0;
   state.loading = true;
   $('resultText').textContent = '加载中…';
   try {
-    const data = await fetch('/api/images?' + buildQuery()).then(r=>r.json());
+    // windowSize：保留已加载的窗口（评分后刷新时用），默认一页
+    const lim = Math.max(PAGE_SIZE, Math.min(2000, windowSize || 0));
+    const data = await fetch('/api/images?' + buildQuery() + '&limit=' + lim + '&offset=0').then(r=>r.json());
     state.items = data.items || [];
     state.view = state.items;
+    state.total = data.total || state.view.length;
+    state.hasMore = !!data.has_more;
     renderGrid();
-    $('resultText').textContent = `匹配 ${state.view.length} 张` + (state.facets ? ` / 共 ${state.facets.total} 张` : '');
+    updateResultText();
     if(state.current){ state.idx = state.view.findIndex(x=>x.id===state.current.id); }
   } catch(e){ toast('加载失败: '+e); }
   state.loading = false;
+}
+
+// 滚动到底自动加载下一页（几万张图不再一次性全塞进内存）
+async function loadMore(){
+  if(state.loading || state.loadingMore || !state.hasMore) return;
+  state.loadingMore = true;
+  try {
+    const data = await fetch('/api/images?' + buildQuery() + '&limit=' + PAGE_SIZE + '&offset=' + state.view.length).then(r=>r.json());
+    const got = data.items || [];
+    const seen = new Set(state.view.map(x=>x.id));
+    const fresh = got.filter(x=>!seen.has(x.id));
+    state.items = state.items.concat(fresh);
+    state.view = state.items;
+    state.total = data.total || state.total;
+    state.hasMore = !!data.has_more;
+    renderGrid();
+    updateResultText();
+  } catch(e){ toast('加载更多失败: '+e); }
+  state.loadingMore = false;
+}
+
+function updateResultText(){
+  const more = state.hasMore ? `（已加载 ${state.view.length} / 共 ${state.total} 张，继续下滑加载更多）`
+                             : `（共 ${state.view.length} 张）`;
+  $('resultText').textContent = `匹配 ${state.view.length} 张` + more;
 }
 
 function renderGrid(){
@@ -495,8 +529,9 @@ async function advanceAfterRate(){
   const oldIdx = state.idx;
   const nextId = state.view[oldIdx + 1] ? state.view[oldIdx + 1].id : null;
   const curId = state.current ? state.current.id : null;
-  // 重新按当前筛选取列表：打了分的图会从“未评分”列表里消失，避免再碰到
-  await loadImages();
+  // 重新按当前筛选取列表：打了分的图会从“未评分”列表里消失，避免再碰到。
+  // 分页后要保留已加载的窗口，否则翻到第 2 页时一打分就被拉回第 1 页。
+  await loadImages(Math.max(PAGE_SIZE, state.view.length));
   if(nextId && state.view.some(x => x.id === nextId)){ await openDetail(nextId); return; }
   if(curId && state.view.some(x => x.id === curId)){ toast('已经是最后一张'); return; }
   await closeModal();
@@ -535,7 +570,15 @@ async function nav(delta){
   if(!state.current) return;
   await flushSave();
   const i = state.idx + delta;
-  if(i < 0 || i >= state.view.length){ toast(delta < 0 ? '已经是第一张' : '已经是最后一张'); return; }
+  if(i < 0){ toast('已经是第一张'); return; }
+  if(i >= state.view.length){
+    // 分页：往后翻到已加载列表末尾时，先加载下一页再翻
+    if(delta > 0 && state.hasMore){
+      await loadMore();
+      if(i < state.view.length){ await openDetail(state.view[i].id); return; }
+    }
+    toast(delta < 0 ? '已经是第一张' : '已经是最后一张'); return;
+  }
   await openDetail(state.view[i].id);
 }
 
@@ -815,6 +858,13 @@ $('btnReindex').onclick = async () => {
   } catch(e){ toast('扫描失败: ' + e); }
   btn.disabled = false; btn.textContent = old;
 };
+
+// 滚动到底部 600px 内自动加载下一页
+window.addEventListener('scroll', () => {
+  if(!state.hasMore || state.loadingMore) return;
+  const remain = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
+  if(remain < 600) loadMore();
+}, {passive: true});
 
 (async function init(){
   try {

@@ -36,6 +36,31 @@ ACTIVE = ("running", "paused", "waiting_director", "stopping")
 JOB_TIMEOUT = 1200  # 单张上限 20 分钟
 POLL = 1.5
 
+
+class _Aborted(Exception):
+    """用户请求停止/暂停导致当前这张图被主动放弃（不是失败，不该记成错误）。"""
+
+
+def _split_aspects(value):
+    """把「16:9,9:16」/「16:9 9:16」/「16:9；9:16」拆成比例列表，去重保序。
+
+    允许的取值以 comfy_runner.ASPECTS 为准；不认识的直接丢掉（宁可少出图，
+    也不要塞一个 ComfyUI 认不出的比例导致整批失败）。
+    """
+    if isinstance(value, (list, tuple)):
+        raw = [str(x or "").strip() for x in value]
+    else:
+        raw = [x.strip() for x in re.split(r"[,，;；\s/]+", str(value or ""))]
+    out = []
+    for a in raw:
+        if not a or a in out:
+            continue
+        if a not in cr.ASPECTS:
+            _warn("忽略不认识的画幅比例：%s（可用：%s）" % (a, " / ".join(sorted(cr.ASPECTS))))
+            continue
+        out.append(a)
+    return out
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -63,9 +88,11 @@ CREATE TABLE IF NOT EXISTS run_jobs (
     slot INTEGER DEFAULT 1,
     prompt TEXT DEFAULT '',
     prompt_zh TEXT DEFAULT '',
+    negative TEXT DEFAULT '',
     seed INTEGER DEFAULT 0,
     seed_mode TEXT DEFAULT 'random',
     seed_value TEXT DEFAULT '',
+    aspect TEXT DEFAULT '',
     status TEXT DEFAULT 'pending',
     note TEXT DEFAULT '',
     scene TEXT DEFAULT '',
@@ -120,8 +147,34 @@ def now():
 
 def connect():
     con = sw.connect()
-    con.executescript(SCHEMA)
+    sw.ensure_schema(con, "runner", SCHEMA, _migrate,
+                     tables=("runs", "run_jobs", "run_batches", "run_batch_items"))
     return con
+
+
+def _migrate(con):
+    """旧库升级：run_jobs 补 negative / aspect 列。"""
+    try:
+        have = {r[1] for r in con.execute("PRAGMA table_info(run_jobs)")}
+        if "negative" not in have:
+            con.execute("ALTER TABLE run_jobs ADD COLUMN negative TEXT DEFAULT ''")
+        # 每张图可以有独立比例：同一套提示词出 16:9 + 9:16 两张
+        if "aspect" not in have:
+            con.execute("ALTER TABLE run_jobs ADD COLUMN aspect TEXT DEFAULT ''")
+        con.commit()
+    except Exception as e:
+        # 迁移失败会让「每条提示词独立负面」静默失效，出图结果不对却查不出原因
+        _warn("run_jobs 迁移失败：%r" % (e,))
+
+
+def _warn(msg):
+    """把关键异常写到 stderr（应用把 stdout/stderr 重定向到日志文件）。"""
+    try:
+        import sys as _s
+        _s.stderr.write("[studio_runner %s] %s\n" % (now(), msg))
+        _s.stderr.flush()
+    except Exception:
+        pass
 
 
 def _sha256(path):
@@ -130,6 +183,35 @@ def _sha256(path):
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+INDEX_DB = OUTPUT / "索引" / "index.sqlite"
+
+
+def _index_lookup(name):
+    """按文件名到图片索引里查真实路径（O(1) 级别的 SQL 查找）。
+
+    归档器把图移进日期目录后，run_jobs 里存的相对路径会失效；这时查索引比
+    OUTPUT.rglob(name) 全盘递归快几个数量级。索引不存在或没命中返回 None。
+    """
+    if not name:
+        return None
+    try:
+        import sqlite3
+        if not INDEX_DB.exists():
+            return None
+        con = sqlite3.connect(str(INDEX_DB), timeout=3)
+        try:
+            r = con.execute("SELECT path FROM images WHERE name=? ORDER BY mtime DESC, id DESC LIMIT 1",
+                            (name,)).fetchone()
+        finally:
+            con.close()
+        if not r or not r[0]:
+            return None
+        p = OUTPUT / r[0]
+        return p if p.is_file() else None
+    except Exception:
+        return None
 
 
 def _comfy_ok():
@@ -266,8 +348,9 @@ class Runner:
             RUNS_JSONL.parent.mkdir(parents=True, exist_ok=True)
             with open(RUNS_JSONL, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
+        except Exception as e:
+            # 写失败会静默丢运行历史，排查问题时才发现记录不全
+            _warn("runs.jsonl 写入失败：%r" % (e,))
 
     # ---------------- 对外：详情/列表 ----------------
 
@@ -329,6 +412,8 @@ class Runner:
             con.close()
 
     def image_path(self, run_id, job_id):
+        """定位某个 job 的输出图。前端每看一张图都会调，所以优先走 O(1) 路径：
+        先用库里存的相对路径，再退到图片索引按文件名查，最后才全盘扫描。"""
         con = connect()
         try:
             j = self._job(con, job_id)
@@ -343,12 +428,116 @@ class Runner:
             if p.exists():
                 return p
         if name:
-            hits = sorted([p for p in OUTPUT.rglob(name) if "索引" not in p.parts], key=lambda x: x.stat().st_mtime, reverse=True)
-            if hits:
-                return hits[0]
+            # 归档器移动过文件时 rel 会失效 → 先查图片索引（哈希/名称查找），比 rglob 快几个数量级
+            p = _index_lookup(name)
+            if p is not None:
+                return p
+            return cr.scan_output(name)
         return None
 
     # ---------------- 对外：开始 ----------------
+
+    def start_task_run(self, task_id):
+        """从「自动化任务」启动一次运行：每条提示词 × images_per_prompt 张，串行跑完。
+
+        与 start_run（旧的课题模型）并存，互不影响；两者共用同一套 worker 与运行表。
+        """
+        if not _comfy_ok():
+            return None, "ComfyUI（127.0.0.1:8188）未连接，无法开始运行"
+        with self.lock:
+            con = connect()
+            try:
+                act = self.active_run_id(con)
+                if act:
+                    return None, "已有运行 #%d 正在进行/暂停/等待；请先停止或完成它" % act
+                ab = con.execute("SELECT id FROM run_batches WHERE status IN ('running','paused') "
+                                 "ORDER BY id DESC LIMIT 1").fetchone()
+                if ab:
+                    return None, "批量运行 #%d 正在进行/暂停中；请先处理当前课题或停止整批" % ab["id"]
+                t = con.execute("SELECT * FROM auto_tasks WHERE id=?", (int(task_id),)).fetchone()
+                if not t:
+                    return None, "任务不存在"
+                t = dict(t)
+                prompts = [dict(x) for x in con.execute(
+                    "SELECT * FROM task_prompts WHERE task_id=? ORDER BY idx, id", (int(task_id),)).fetchall()]
+                if not prompts:
+                    return None, "任务还没有提示词；请先点「生成提示词」"
+                wf = sw.get_workflow(int(t.get("workflow_id") or 0), con)
+                if not wf:
+                    return None, "任务没有绑定工作流"
+                if not wf.get("ready"):
+                    return None, "绑定的工作流尚未就绪（先在工作流库导入模板/映射）"
+                mapping = wf.get("mapping") or {}
+                kind = mapping.get("kind") or ("t2i" if mapping.get("prompt") else "other")
+                if kind != "t2i" or mapping.get("upscale"):
+                    return None, "目前只支持文生图工作流；图生图/超分请等重绘功能上线"
+                if not mapping.get("prompt"):
+                    return None, "工作流没有提示词映射，无法自动写入提示词"
+                if not wf.get("template_png_path") or not Path(wf["template_png_path"]).exists():
+                    return None, "工作流模板 PNG 不存在；请先重新导入模板"
+                chosen = wf.get("output_nodes") or mapping.get("output_candidates") or []
+                if not chosen:
+                    return None, "工作流未选择输出节点"
+                per = max(1, min(50, int(t.get("images_per_prompt") or 1)))
+                # 多比例：aspect 字段可以是「16:9,9:16」这样的列表，每条提示词按每个比例各出 per 张。
+                # 单个比例时行为与原来完全一致。
+                aspects = [a for a in _split_aspects(t.get("aspect"))] or ["9:16"]
+                try:
+                    loras = ["%s=%s" % (x["name"], x["weight"])
+                             for x in json.loads(t.get("lora_overrides") or "[]")]
+                except Exception:
+                    loras = []
+                try:
+                    wf_seed = str(wf.get("seed_value") or "")
+                except Exception:
+                    wf_seed = ""
+                plan = {
+                    "task_id": t["id"], "topic_id": 0, "topic_title": t["title"],
+                    "workflow_id": wf["id"], "workflow_name": wf.get("display") or wf.get("name"),
+                    "mode": "auto", "rounds": len(prompts), "per_round": per * len(aspects),
+                    "total_jobs": len(prompts) * per * len(aspects),
+                    "aspect": aspects[0], "aspects": aspects,
+                    "megapixels": float(t.get("megapixels") or 1.0),
+                    "seed_mode": t.get("seed_mode") or "random", "seed_value": t.get("seed_value") or "",
+                    "loras": loras, "output_nodes": [str(x) for x in chosen],
+                    "template": wf.get("template_png") or "", "prompt_target": mapping.get("prompt"),
+                    "negative": t.get("negative") or "", "timeout": JOB_TIMEOUT,
+                    "source": "task",
+                }
+                ts = now()
+                con.execute(
+                    """INSERT INTO runs (topic_id,topic_title,workflow_id,workflow_name,mode,status,rounds,per_round,current_round,plan_json,created_at,started_at,updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (0, t["title"], wf["id"], wf.get("display") or wf.get("name"), "auto", "queued",
+                     len(prompts), per, 0, json.dumps(plan, ensure_ascii=False), ts, ts, ts))
+                run_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+                job_index = 0
+                for pi, p in enumerate(prompts):
+                    slot = 0
+                    for asp in aspects:
+                        for k in range(per):
+                            slot += 1
+                            seed = _pick_seed(t.get("seed_mode"), t.get("seed_value"), job_index, wf_seed)
+                            note = p.get("combo_label") or ""
+                            if len(aspects) > 1:
+                                note = "%s · %s" % (note, asp) if note else asp
+                            con.execute(
+                                """INSERT INTO run_jobs (run_id,job_index,round_no,slot,prompt,prompt_zh,negative,seed,seed_mode,seed_value,aspect,status,note,scene,action,shot,source,variant_id,updated_at)
+                                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                (run_id, job_index, pi + 1, slot, p.get("prompt") or "", "",
+                                 p.get("negative") or "", seed, t.get("seed_mode") or "random",
+                                 t.get("seed_value") or "", asp, "pending", note,
+                                 "", "", "", p.get("source") or "AI", int(p.get("id") or 0), ts))
+                            job_index += 1
+                con.execute("UPDATE runs SET status='running', started_at=?, updated_at=? WHERE id=?", (ts, ts, run_id))
+                con.execute("UPDATE auto_tasks SET status='running', error='', last_run_id=?, updated_at=? WHERE id=?",
+                            (run_id, ts, int(task_id)))
+                con.commit()
+                rid = run_id
+            finally:
+                con.close()
+        self._ensure_worker(rid)
+        return self.detail(rid, with_comfy=True), ""
 
     def start_run(self, topic_id, mode="auto", overrides=None, batch_item_id=0):
         overrides = overrides or {}
@@ -448,6 +637,8 @@ class Runner:
     # ---------------- 线程/worker ----------------
 
     def _ensure_worker(self, run_id):
+        # 重试 / 跳过 / 继续都会重新拉起 worker，顺手把任务状态同步回 running
+        self._sync_task(run_id)
         if self.thread and self.thread.is_alive():
             if self.thread_run == int(run_id):
                 return
@@ -466,11 +657,100 @@ class Runner:
     def _worker(self, run_id):
         try:
             self._worker_loop(run_id)
+        except Exception as e:
+            # 关键：worker 线程里任何未捕获异常都会让线程静默死掉，run 永远停在 running，
+            # 「停止」「重试」都推不动，用户只能重启应用。这里把状态落成 failed 交还控制权。
+            _warn("worker 崩溃 run#%s：%r" % (run_id, e))
+            try:
+                self._abort_run(run_id, "运行线程异常：%r" % (e,))
+            except Exception as e2:
+                _warn("worker 崩溃后收尾失败 run#%s：%r" % (run_id, e2))
+            try:
+                self._append_jsonl({"time": now(), "run_id": int(run_id), "status": "worker_crashed",
+                                    "error": repr(e)[:1000]})
+            except Exception as e2:
+                _warn("worker 崩溃记录写入失败 run#%s：%r" % (run_id, e2))
         finally:
             try:
+                self._sync_task(run_id)
+            except Exception as e2:
+                _warn("任务状态回写失败 run#%s：%r" % (run_id, e2))
+            try:
                 self._batch_refresh(run_id)
-            except Exception:
-                pass
+            except Exception as e2:
+                _warn("批次状态刷新失败 run#%s：%r" % (run_id, e2))
+
+    def _sync_task(self, run_id):
+        """把运行状态回写到自动化任务（任务页的状态标签靠它）。失败不影响主流程。"""
+        try:
+            con = connect()
+            try:
+                r = con.execute("SELECT status, plan_json FROM runs WHERE id=?", (int(run_id),)).fetchone()
+                if not r:
+                    return
+                try:
+                    plan = json.loads(r["plan_json"] or "{}")
+                except Exception:
+                    plan = {}
+                tid = plan.get("task_id")
+                if not tid:
+                    return
+                stt = r["status"]
+                if stt in ("running", "stopping", "paused", "waiting_director", "queued"):
+                    new = "running"
+                elif stt == "completed":
+                    new = "done"
+                else:
+                    new = "failed"
+                con.execute("UPDATE auto_tasks SET status=?, updated_at=? WHERE id=? AND status<>?",
+                            (new, now(), int(tid), new))
+                con.commit()
+            finally:
+                con.close()
+        except Exception as e:
+            # 任务页状态标签会一直停在旧值，用户以为任务还在跑
+            _warn("任务状态回写失败 run#%s：%r" % (run_id, e))
+
+    def _should_abort(self, run_id):
+        """等待出图期间轮询：运行是否已被要求停止或暂停。"""
+        try:
+            con = connect()
+            try:
+                r = con.execute("SELECT status FROM runs WHERE id=?", (int(run_id),)).fetchone()
+            finally:
+                con.close()
+            return (not r) or r["status"] in ("stopping", "stopped", "paused", "completed")
+        except Exception:
+            return False
+
+    def _interrupt_comfy(self, prompt_id=""):
+        """通知 ComfyUI 中断当前正在生成的任务。失败不影响本地状态收敛。"""
+        try:
+            cr.http_json("POST", "/interrupt", {}, timeout=10)
+        except Exception as e:
+            _warn("ComfyUI /interrupt 调用失败（%s）：%r" % (prompt_id, e))
+
+    def _abort_run(self, run_id, err):
+        """worker 异常退出时的兜底：把卡住的 run/job 收敛成明确终态，保留可重试性。
+
+        故意不动 pending 任务：run 落成 failed 后，用户点「重试」或「跳过」当前失败任务时
+        retry_job / skip_job 会把 run 重新置为 running 并另起 worker，剩余队列自动接着跑，
+        不需要一张张手动恢复。
+        """
+        err = (err or "运行线程异常")[:1000]
+        with self.lock:
+            con = connect()
+            try:
+                ts = now()
+                con.execute("UPDATE run_jobs SET status='failed', error=?, finished_at=?, updated_at=? "
+                            "WHERE run_id=? AND status='running'",
+                            (err, ts, ts, int(run_id)))
+                con.execute("UPDATE runs SET status='failed', error=?, updated_at=?, finished_at=? "
+                            "WHERE id=? AND status IN ('running','stopping','queued')",
+                            (err, ts, ts, int(run_id)))
+                con.commit()
+            finally:
+                con.close()
 
     def _worker_loop(self, run_id):
         while True:
@@ -516,6 +796,12 @@ class Runner:
             run = self._run(con, run_id)
             job = self._job(con, job_id)
             if not run or not job:
+                return False
+            if job["status"] == "canceled":
+                # 用户在出图途中叫停：整次运行收成 stopped，不再往下跑
+                self._cancel_pending(con, run_id)
+                self._set_finished(con, run_id, "stopped", job.get("error") or "")
+                con.commit()
                 return False
             if job["status"] == "failed":
                 if run["status"] == "stopping":
@@ -586,33 +872,29 @@ class Runner:
     # ---------------- 执行单个 Job ----------------
 
     def _locate_output(self, images, timeout=60):
-        names = [im.get("filename") for im in images if im.get("filename")]
-        if not names:
+        """按 history 的 images 列表定位本地文件。
+
+        先用 subfolder 拼精确路径（O(1)），命中失败才全盘 rglob——旧实现对每张图
+        每 0.5 秒做一次全盘递归，output 里有几万张图时这里就是整个出图流程的瓶颈。
+        """
+        items = [(im.get("filename"), im.get("subfolder", "") or "")
+                 for im in images if im.get("filename")]
+        if not items:
             return []
         t0 = time.time()
         found = []
-        for fn in names:
+        scanned = set()
+        for fn, sub in items:
             target = None
             while time.time() - t0 < timeout:
-                hits = [p for p in OUTPUT.rglob(fn) if "索引" not in p.parts and p.is_file()]
-                if hits:
-                    cand = sorted(hits, key=lambda x: x.stat().st_mtime, reverse=True)[0]
-                    # 等大小稳定（归档器可能正在移动）
-                    last = -1
-                    ok = False
-                    for _ in range(10):
-                        try:
-                            sz = cand.stat().st_size
-                        except Exception:
-                            break
-                        if sz == last and sz > 0:
-                            ok = True
-                            break
-                        last = sz
-                        time.sleep(0.25)
-                    if ok and cand.exists():
-                        target = cand
-                        break
+                cand = cr.exact_output_path(fn, sub)
+                if cand is None and fn not in scanned:
+                    # 精确路径没有 → 全盘扫一次；同一文件名只扫一次，不反复递归
+                    scanned.add(fn)
+                    cand = cr.scan_output(fn)
+                if cand is not None and cr.wait_size_stable(cand, tries=10, interval=0.25):
+                    target = cand
+                    break
                 time.sleep(0.5)
             if target:
                 found.append(target)
@@ -647,10 +929,17 @@ class Runner:
             changed = cr.apply_prompt(pr, job["prompt"])
             if not changed:
                 raise RuntimeError("未能写入提示词（提示词节点映射失效）")
+            # 负面提示词：优先用每条任务自己的，其次用运行级的。
+            # （原来这里从没调用过 apply_negative，plan 里的 negative 一直是摆设。）
+            neg = (job.get("negative") or "").strip() or (plan.get("negative") or "").strip()
+            if neg:
+                cr.apply_negative(pr, neg)
             seed_changed = cr.apply_seed(pr, int(job["seed"]))
             if not seed_changed:
                 raise RuntimeError("未能写入 Seed（Seed 节点映射失效）")
-            cr.apply_resolution(pr, plan.get("aspect") or None, plan.get("megapixels") or None)
+            # 比例：优先用这张图自己的（多比例出图），否则用运行级的
+            cr.apply_resolution(pr, (job.get("aspect") or plan.get("aspect")) or None,
+                                plan.get("megapixels") or None)
             if plan.get("loras"):
                 cr.apply_loras(pr, plan["loras"])
             chosen = set(str(x) for x in (plan.get("output_nodes") or []))
@@ -703,6 +992,11 @@ class Runner:
             hist = None
             last_note = 0
             while time.time() < deadline:
+                # 停止/暂停要能立刻生效：原来这个循环只等 ComfyUI 出图，用户点「停止」后
+                # 最多要等一整张图（上限 20 分钟）才有反应，看起来就像停不下来。
+                if self._should_abort(run_id):
+                    self._interrupt_comfy(pid)
+                    raise _Aborted("已请求停止，正在生成的这张图已中断")
                 try:
                     h = cr.http_json("GET", "/history/" + pid, timeout=20)
                 except Exception:
@@ -763,14 +1057,32 @@ class Runner:
                 "time": now(), "run_id": run_id, "job_id": job_id, "topic_id": run.get("topic_id"), "topic": run.get("topic_title"),
                 "round": job["round_no"], "slot": job["slot"], "status": "success",
                 "prompt": job["prompt"], "prompt_zh": job["prompt_zh"], "seed": job["seed"],
-                "aspect": plan.get("aspect"), "megapixels": plan.get("megapixels"), "loras": plan.get("loras"),
+                "aspect": (job.get("aspect") or plan.get("aspect")), "megapixels": plan.get("megapixels"), "loras": plan.get("loras"),
                 "prompt_id": pid, "elapsed": elapsed, "output": rel, "output_name": out.name, "sha256": sha,
                 "outputs": [rel],
             })
+        except _Aborted as e:
+            # 用户主动停的：这张图记成 canceled（可重试），不是 failed
+            elapsed = round(time.time() - t0, 1)
+            self._job_cancel(run_id, job_id, str(e), elapsed, pid)
+            return
         except Exception as e:
             elapsed = round(time.time() - t0, 1)
             self._job_fail(run_id, job_id, str(e) or repr(e), elapsed, pid, job=job, run=run, plan=plan)
             return
+
+    def _job_cancel(self, run_id, job_id, note, elapsed, pid):
+        """把被用户中断的这张图收敛成 canceled，保留可重试性。"""
+        with self.lock:
+            c2 = connect()
+            try:
+                c2.execute("UPDATE run_jobs SET status='canceled', error=?, elapsed=?, prompt_id=?, "
+                           "finished_at=?, updated_at=? WHERE id=?",
+                           ((note or "")[:500], elapsed, pid or "", now(), now(), job_id))
+                c2.execute("UPDATE runs SET updated_at=? WHERE id=?", (now(), run_id))
+                c2.commit()
+            finally:
+                c2.close()
 
     def _job_fail(self, run_id, job_id, err, elapsed, pid, job=None, run=None, plan=None):
         err = (err or "任务失败")[:1000]
@@ -1137,16 +1449,19 @@ class Runner:
                     con.commit()
                     self._batch_refresh(int(run_id))
                     return self.detail(run_id, with_comfy=True), ""
-                running_job = con.execute("SELECT id FROM run_jobs WHERE run_id=? AND status='running'", (int(run_id),)).fetchone()
+                running_job = con.execute("SELECT id, prompt_id FROM run_jobs WHERE run_id=? AND status='running'", (int(run_id),)).fetchone()
                 if running_job:
                     con.execute("UPDATE runs SET status='stopping', updated_at=? WHERE id=?", (now(), run_id))
                     con.commit()
+                    # 立刻通知 ComfyUI 中断，别让用户干等一整张图
+                    self._interrupt_comfy(running_job["prompt_id"] or "")
                 else:
                     self._cancel_pending(con, run_id)
                     self._set_finished(con, run_id, "stopped", "")
                     con.commit()
             finally:
                 con.close()
+        self._sync_task(int(run_id))
         self._batch_refresh(int(run_id))
         return self.detail(run_id, with_comfy=True), ""
 

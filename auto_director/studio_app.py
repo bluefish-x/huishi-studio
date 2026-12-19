@@ -28,6 +28,58 @@ TITLE = "绘世出图工作台"
 PORT = 8766
 URL = f"http://127.0.0.1:{PORT}/"
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+GALLERY_PORT = 8775
+PROMPTLAB_PORT = 8777
+
+
+def _port_ready(port, path):
+    try:
+        with OPENER.open(f"http://127.0.0.1:{port}/{path}", timeout=1.0) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def start_side_servers():
+    """顺带拉起图片库（8765）和提示词生成器（8767），供工作台里的 iframe 使用。
+
+    任一个起不来都不影响工作台本身——对应页面会显示「未启动」提示。
+    """
+    from http.server import ThreadingHTTPServer
+    started = []
+    # 提示词生成器：同目录
+    try:
+        if not _port_ready(PROMPTLAB_PORT, "api/config"):
+            import prompt_generator as pg
+            httpd = ThreadingHTTPServer(("127.0.0.1", PROMPTLAB_PORT), pg.Handler)
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            started.append("提示词生成器 :%d" % PROMPTLAB_PORT)
+    except Exception as e:
+        print("[studio_app] 提示词生成器未启动：%r" % (e,))
+    # 图片库：在 ../image_manager
+    try:
+        if not _port_ready(GALLERY_PORT, "api/facets"):
+            side = HERE.parent / "image_manager"
+            if not (side / "gallery_server.py").exists():
+                raise RuntimeError("找不到 image_manager/gallery_server.py")
+            if str(side) not in sys.path:
+                sys.path.insert(0, str(side))
+            import gallery_server as gs
+            if not gs.DB.exists():
+                import subprocess
+                subprocess.run([sys.executable, str(gs.INDEX_SCRIPT), "--output", str(gs.OUTPUT)], check=False)
+
+            class _Reuse(ThreadingHTTPServer):
+                allow_reuse_address = True
+                daemon_threads = True
+
+            httpd = _Reuse(("127.0.0.1", GALLERY_PORT), gs.Handler)
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            started.append("图片库 :%d" % GALLERY_PORT)
+    except Exception as e:
+        print("[studio_app] 图片库未启动：%r" % (e,))
+    if started:
+        print("[studio_app] 已启动：" + "、".join(started))
 
 
 def server_ready():
@@ -139,6 +191,7 @@ class AppApi:
 
 def main():
     start_server()
+    start_side_servers()
     try:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("HuishiAutoDirector.App")

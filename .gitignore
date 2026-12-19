@@ -1,5 +1,6 @@
-# ---- 密钥 / 本地配置 ----
+﻿# ---- 密钥 / 本地配置 ----
 auto_director/translate_config.json
+.session_token
 .env
 *.key
 
@@ -29,3 +30,4 @@ image_manager/legacy_backup/
 screenshots/
 *.tmp
 *.bak
+
