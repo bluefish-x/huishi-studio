@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>绘世 · 提示词生成器</title>
+<style>
+  :root{--bg:#0f1116;--panel:#171a21;--panel2:#1d212a;--line:#2a303b;--text:#e7ebf3;--muted:#8b95a8;--accent:#6ea8ff;--good:#55d68a;--warn:#f2c14e;--bad:#ff7b72;--purple:#b392ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif}
+  .hidden{display:none!important}
+  .muted{color:var(--muted);font-size:12px}
+  header{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:12px;padding:11px 18px;background:rgba(15,17,22,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .brand{font-size:17px;font-weight:700;display:flex;align-items:center;gap:8px;white-space:nowrap}
+  .brand span.logo{font-size:20px}
+  .badge{font-size:11px;padding:2px 7px;border-radius:5px;border:1px solid var(--line);background:var(--panel2);color:#b8c1d1}
+  .badge.good{color:var(--good);border-color:#2f5a42;background:#12241b}
+  .badge.warn{color:var(--warn);border-color:#5a4b25;background:#241f12}
+  header .spacer{flex:1}
+  .tabs{display:flex;gap:8px;padding:12px 18px 0;max-width:1500px;margin:0 auto}
+  .tab{background:var(--panel);border:1px solid var(--line);color:#b8c1d1;padding:8px 16px;border-radius:9px 9px 0 0;cursor:pointer;font-family:inherit;font-size:13px}
+  .tab.active{background:#1f2a3d;border-color:#3f6fc4;color:#fff;font-weight:600}
+  main{display:flex;gap:16px;padding:0 18px 40px;align-items:flex-start;max-width:1500px;margin:0 auto}
+  .left{flex:0 0 440px;display:flex;flex-direction:column;gap:12px;position:sticky;top:72px}
+  .right{flex:1;min-width:0;display:flex;flex-direction:column;gap:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .card h2{font-size:14px;margin:0 0 10px;font-weight:600}
+  label.lbl{display:block;font-size:12px;color:var(--muted);margin:9px 0 4px}
+  label.lbl b{color:#cfd6e3;font-weight:600}
+  select,textarea,input[type=text],input[type=number]{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:8px 10px;font-size:13px;font-family:inherit;outline:none}
+  select:focus,textarea:focus,input:focus{border-color:#3f6fc4;box-shadow:0 0 0 3px rgba(110,168,255,.10)}
+  textarea{resize:vertical;line-height:1.65}
+  .btn{background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:8px 12px;border-radius:8px;cursor:pointer;font-size:13px;font-family:inherit}
+  .btn:hover{border-color:#3b4452;background:#232834}
+  .btn.primary{background:#2f66c9;border-color:#3a76e0;color:#fff}
+  .btn.primary:hover{background:#3a76e0}
+  .btn.small{padding:5px 9px;font-size:12px}
+  .btn.ghost{background:transparent}
+  .btn:disabled{opacity:.55;cursor:default}
+  .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .row .spacer{flex:1}
+  .hint{font-size:11.5px;color:var(--muted);line-height:1.75}
+  .hint b{color:#cfd6e3}
+  .status{font-size:12px;color:var(--muted);min-height:18px}
+  .status.err{color:var(--bad)}
+  .rawBox{background:#0d1016;border:1px solid #262d39;border-radius:8px;padding:9px 11px;font:12px/1.7 Consolas,"Microsoft YaHei UI",monospace;color:#c9d2e2;white-space:pre-wrap;word-break:break-word}
+  .meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#aab3c4}
+  .promptBox{background:#0d1016;border:1px solid #262d39;border-radius:8px;padding:10px 11px;font:13px/1.7 Consolas,"Microsoft YaHei UI",monospace;color:#e2e8f2;white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto}
+  .negBox{font-size:12px;color:#c2cad8;max-height:140px;overflow:auto}
+  .sec{display:flex;flex-direction:column;gap:5px;margin-top:10px}
+  .secHead{display:flex;align-items:center;gap:8px}
+  .secHead h3{margin:0;font-size:12px;color:#aab3c4;font-weight:600}
+  .secHead .spacer{flex:1}
+  .mini{background:#222733;border:1px solid var(--line);color:#cfd6e3;border-radius:6px;padding:3px 8px;font-size:12px;cursor:pointer;font-family:inherit}
+  .mini:hover{border-color:#4a5568;color:#fff}
+  .item{border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
+  .ihead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 12px;background:#141821;border-bottom:1px solid var(--line);font-size:12px}
+  .ilabel{font-weight:700;color:#fff;font-size:13px}
+  .ihead .spacer{flex:1}
+  .ibody{padding:11px 12px 12px}
+  .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;background:#252c38;border:1px solid #3a4456;color:#eef2f8;padding:9px 16px;border-radius:9px;font-size:13px;z-index:999;transition:all .2s;box-shadow:0 8px 30px rgba(0,0,0,.45)}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .empty{text-align:center;color:var(--muted);padding:36px 12px;border:1px dashed #2a303b;border-radius:12px;background:#12151b;font-size:13px;line-height:1.9}
+  .pill{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;background:#1c2432;border:1px solid #2e3a4d;color:#a9c3e8;margin:0 4px 4px 0}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .matrixWrap{overflow:auto;border:1px solid var(--line);border-radius:8px;background:#0d1016;margin-top:6px;max-height:330px}
+  table.matrix{border-collapse:collapse;width:100%;font-size:12px}
+  table.matrix th{background:#141821;color:#aab3c4;font-weight:600;text-align:left;padding:5px 6px;border-bottom:1px solid var(--line);white-space:nowrap;position:sticky;top:0;z-index:2}
+  table.matrix th.nameHead{background:#1a2332;color:#dbe4f3}
+  table.matrix td{padding:4px 5px;border-bottom:1px solid #1c222c}
+  table.matrix tr:last-child td{border-bottom:none}
+  table.matrix td.nameCol{background:#1b2434}
+  table.matrix input{background:#151a22;border:1px solid #2a303b;color:var(--text);border-radius:5px;padding:4px 6px;font-size:12px;font-family:inherit;width:100%;min-width:88px;outline:none}
+  table.matrix input.nameCell{background:#223047;border-color:#3a4e6e;min-width:96px;font-weight:600;color:#eaf1ff}
+  table.matrix input:focus{border-color:#3f6fc4}
+  table.matrix th .mini{padding:1px 5px;font-size:11px;margin-left:4px}
+  table.matrix td.act{white-space:nowrap;text-align:center}
+  table.matrix .delBtn{color:#ff9b93;border-color:#4a2c2c;background:#2a1a1a}
+  table.matrix .delBtn:hover{border-color:#ff7b72;color:#fff;background:#3a2020}
+  @media (max-width:1050px){main{flex-direction:column}.left{position:static;flex:none;width:100%}.right{width:100%}.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">✍️</span> 绘世 · 提示词生成器</div>
+  <span class="badge">中文 → 组合 → 提示词</span>
+  <span class="spacer"></span>
+  <span id="providerBadge" class="badge">读取配置中…</span>
+  <a href="http://127.0.0.1:8766/" class="muted" style="text-decoration:none" title="打开绘世出图工作台">工作台 ↗</a>
+</header>
+
+<div class="tabs">
+  <button class="tab active" data-tab="convert">① 转换</button>
+  <button class="tab" data-tab="batch">② 批量组合</button>
+</div>
+
+<main>
+  <section class="left">
+    <div class="card">
+      <h2>目标模型（只决定输出格式）</h2>
+      <select id="target"></select>
+      <div id="targetDesc" class="hint" style="margin-top:6px"></div>
+      <div class="hint" style="margin-top:6px">本阶段不绑定工作流：不读工作流、不写节点、不跑图；只产出提示词，复制到对应模型/工作流即可。</div>
+    </div>
+
+    <div class="card" id="paneConvert">
+      <h2>① 转换：一段中文 → 对应模型提示词</h2>
+      <div class="hint">忠实转换：保留你写的内容（角色/作品/服装/动作/道具/场景/表情/风格），不改成两套变体；只做翻译和格式转换。</div>
+      <label class="lbl">中文输入</label>
+      <textarea id="convertText" rows="6" placeholder="荧、火神、雷神在海边沙滩上吃冰激凌，笑容，夕阳下看向镜头"></textarea>
+      <div class="row" style="margin-top:7px">
+        <button id="btnConvertExample" class="btn small ghost">填入示例</button>
+        <button id="btnConvertClear" class="btn small ghost">清空</button>
+        <span class="spacer"></span>
+        <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="convertFallback" style="accent-color:#6ea8ff"> 不调 LLM</label>
+      </div>
+      <div class="row" style="margin-top:11px">
+        <button id="btnConvert" class="btn primary" style="flex:1">转换成提示词</button>
+      </div>
+      <div id="convertStatus" class="status" style="margin-top:7px"></div>
+    </div>
+
+    <div class="card hidden" id="paneBatch">
+      <h2>② 批量组合：矩阵 → 多条完整提示词</h2>
+      <div class="hint">矩阵第一列是<b>组名</b>，后面每列是<b>内容</b>；默认 <b>3 行 × 4 列</b>（组名 + 3 个内容格），可自由增删行和内容列；空格会忽略。同一组合解析后完全相同的会自动去重（如 沙滩/海边）。</div>
+      <label class="lbl">标签矩阵</label>
+      <div class="matrixWrap"><table id="matrixTable" class="matrix"></table></div>
+      <div class="row" style="margin-top:7px">
+        <button id="btnAddRow" class="btn small">＋ 加一行（组）</button>
+        <button id="btnAddCol" class="btn small">＋ 加一列（内容）</button>
+        <span class="spacer"></span>
+        <button id="btnMatrixExample" class="btn small ghost">填入示例</button>
+        <button id="btnMatrixClear" class="btn small ghost">清空</button>
+      </div>
+
+      <label class="lbl">公共标签（每个组合都带上，可留空）</label>
+      <input id="fixedTags" type="text" placeholder="例如：@quasarcake 或 泳装">
+
+      <div class="grid2" style="margin-top:9px">
+        <div>
+          <label class="lbl">组合方式</label>
+          <select id="comboMode">
+            <option value="cartesian">笛卡尔积（全部组合）</option>
+            <option value="random">随机抽取（不重复）</option>
+            <option value="zip">按位配对（最短组截断）</option>
+          </select>
+        </div>
+        <div id="nWrap" class="hidden">
+          <label class="lbl">随机数量 N</label>
+          <input id="comboN" type="number" min="1" max="64" value="6">
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:11px">
+        <button id="btnBatch" class="btn primary" style="flex:1">组合并生成</button>
+        <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="batchFallback" style="accent-color:#6ea8ff"> 不调 LLM</label>
+      </div>
+      <div id="batchStatus" class="status" style="margin-top:7px"></div>
+    </div>
+
+    <div class="card">
+      <h2>提示</h2>
+      <div class="hint">
+        <b>中文别名</b>（可自行在 <code>prompt_lab_fragments.json</code> 增删）：荧、火神、雷神、沙滩、海边、冰激凌、笑容、泳装、眼镜、扶眼镜、椅子、Quasarcake…
+        未知中文会交给 DeepSeek 翻译并融入。<br>
+        <b>多角色</b>：Anima 自动用 `Ngirls, multiple girls`，不会出现 `1girl, solo` 冲突。<br>
+        <b>转换</b>输出 1 份提示词；<b>批量</b>每个组合输出 1 份提示词，不做 A/B 两套。<br>
+        <b>兜底</b>：DeepSeek 不可用时用组合好的素材兜底（标黄），不翻译未识别中文。
+      </div>
+    </div>
+  </section>
+
+  <section class="right">
+    <div id="empty" class="empty">
+      选择上方「① 转换」或「② 批量组合」，填好后点生成。<br>
+      右侧会出现：对应模型的完整提示词 + 负向提示词 + 解析/组合信息，可一键复制。
+    </div>
+
+    <div id="convertResult" class="hidden">
+      <div class="card">
+        <div class="meta" id="convertMeta"></div>
+        <div class="sec">
+          <div class="secHead"><h3>解析 / 组合信息</h3></div>
+          <div id="convertRaw" class="rawBox"></div>
+        </div>
+        <div id="convertWarn" class="hint" style="margin-top:7px;color:#f2c14e"></div>
+        <div class="sec">
+          <div class="secHead"><h3>正向提示词</h3><span class="spacer"></span><button class="mini" id="copyConvertPrompt">复制正向</button></div>
+          <div id="convertPrompt" class="promptBox"></div>
+        </div>
+        <div class="sec">
+          <div class="secHead"><h3>负向提示词</h3><span class="spacer"></span><button class="mini" id="copyConvertNeg">复制负向</button></div>
+          <div id="convertNeg" class="promptBox negBox"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="batchResult" class="hidden">
+      <div class="card">
+        <div class="meta" id="batchMeta"></div>
+        <div id="batchWarn" class="hint" style="margin-top:7px;color:#f2c14e"></div>
+        <div class="row" style="margin-top:9px">
+          <button id="copyAllBatch" class="btn small">复制全部正向</button>
+          <span class="muted">每条也可单独复制</span>
+        </div>
+      </div>
+      <div id="batchItems" style="display:flex;flex-direction:column;gap:10px;margin-top:10px"></div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const state = { cfg: null, tab: 'convert', lastConvert: null, lastBatch: null, busy: false, matrix: [] };
+function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function toast(msg, ms=2000){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'), ms); }
+async function copyText(text, label='已复制'){
+  try { await navigator.clipboard.writeText(text); toast(label); return; } catch(e){}
+  try { const ta=document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.opacity='0'; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast(label); } catch(e){ toast('复制失败'); }
+}
+function renderCfg(cfg){
+  state.cfg = cfg;
+  $('target').innerHTML = (cfg.targets||[]).map(t=>`<option value="${esc(t.key)}">${esc(t.label)}</option>`).join('');
+  const pb=$('providerBadge'), p=cfg.provider||'deepseek';
+  pb.textContent = `${p} · ${cfg.model||'-'} · ${cfg.has_key?'Key 已配置':'未配置 Key'}`;
+  pb.className = 'badge ' + (cfg.has_key ? 'good' : 'warn');
+  updateTargetDesc();
+  if(!$('convertText').value) $('convertText').value = cfg.example_text || '';
+  if(!state.matrix.length) initMatrix();
+}
+function updateTargetDesc(){ const k=$('target').value; const t=(state.cfg?.targets||[]).find(x=>x.key===k); $('targetDesc').textContent = t ? t.desc : ''; }
+$('target').addEventListener('change', updateTargetDesc);
+
+// ---- 标签矩阵（默认 3 行 × 4 列：第 1 列组名 + 3 列内容；可增删行/列）----
+function exampleMatrix(){
+  const ex = state.cfg?.example_matrix;
+  if(Array.isArray(ex) && ex.length) return ex.map(r => Array.isArray(r) ? r.slice() : [String(r||'')]);
+  return [['角色','荧','火神','雷神'], ['场景','沙滩','海边',''], ['道具/表情','冰激凌','笑容','']];
+}
+function emptyMatrix(rows=3, cols=4){
+  return Array.from({length:rows}, () => Array.from({length:cols}, () => ''));
+}
+function initMatrix(){
+  state.matrix = emptyMatrix(3, 4);
+  renderMatrix();
+}
+function matrixCols(){ return Math.max(2, ...state.matrix.map(r => Math.max(1, r.length))); }
+function renderMatrix(){
+  const m = state.matrix; if(!m.length) m.push(['','','','']);
+  const cols = matrixCols();
+  m.forEach(r => { while(r.length < cols) r.push(''); if(r.length > cols) r.length = cols; });
+  const head = `<thead><tr><th class="nameHead">组名</th>` +
+    Array.from({length: cols-1}, (_, k) => {
+      const ci = k + 1;
+      return `<th>${ci}<button class="mini delBtn" data-del-col="${ci}" title="删除这一列">×</button></th>`;
+    }).join('') + `<th></th></tr></thead>`;
+  const body = m.map((row, ri) => `<tr>` +
+    row.map((val, ci) => `<td class="${ci===0?'nameCol':''}"><input class="${ci===0?'nameCell':''}" data-r="${ri}" data-c="${ci}" value="${esc(val)}"></td>`).join('') +
+    `<td class="act"><button class="mini delBtn" data-del-row="${ri}" title="删除这一行">×</button></td></tr>`).join('');
+  $('matrixTable').innerHTML = head + `<tbody>${body}</tbody>`;
+  $('matrixTable').querySelectorAll('input').forEach(inp => {
+    inp.addEventListener('input', () => { state.matrix[+inp.dataset.r][+inp.dataset.c] = inp.value; });
+  });
+  $('matrixTable').querySelectorAll('[data-del-row]').forEach(b => b.onclick = () => {
+    if(state.matrix.length <= 1){ toast('至少保留 1 行'); return; }
+    state.matrix.splice(+b.dataset.delRow, 1); renderMatrix();
+  });
+  $('matrixTable').querySelectorAll('[data-del-col]').forEach(b => b.onclick = () => {
+    const ci = +b.dataset.delCol;
+    if(matrixCols() <= 2){ toast('至少保留 1 列内容'); return; }
+    state.matrix.forEach(r => r.splice(ci, 1)); renderMatrix();
+  });
+}
+$('btnAddRow').onclick = () => { const cols=matrixCols(); state.matrix.push(Array.from({length:cols},()=>'')); renderMatrix(); };
+$('btnAddCol').onclick = () => { state.matrix.forEach(r => r.push('')); renderMatrix(); };
+$('btnMatrixExample').onclick = () => { state.matrix = exampleMatrix().map(r => r.slice()); renderMatrix(); toast('已填入示例矩阵'); };
+$('btnMatrixClear').onclick = () => { state.matrix = emptyMatrix(3, 4); renderMatrix(); toast('已清空（保留 3×4）'); };
+
+// tabs
+document.querySelectorAll('.tab').forEach(btn => btn.onclick = () => {
+  state.tab = btn.dataset.tab;
+  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active', b===btn));
+  $('paneConvert').classList.toggle('hidden', state.tab!=='convert');
+  $('paneBatch').classList.toggle('hidden', state.tab!=='batch');
+  $('convertResult').classList.toggle('hidden', state.tab!=='convert' || !state.lastConvert);
+  $('batchResult').classList.toggle('hidden', state.tab!=='batch' || !state.lastBatch);
+  $('empty').classList.toggle('hidden', !!(state.tab==='convert'?state.lastConvert:state.lastBatch));
+});
+
+// convert
+$('btnConvertExample').onclick = () => { $('convertText').value = state.cfg?.example_text || '荧、火神、雷神在海边沙滩上吃冰激凌，笑容，夕阳下看向镜头'; toast('已填入示例'); };
+$('btnConvertClear').onclick = () => { $('convertText').value=''; $('convertText').focus(); };
+$('comboMode').addEventListener('change', () => { $('nWrap').classList.toggle('hidden', $('comboMode').value !== 'random'); });
+
+function renderConvert(res){
+  state.lastConvert = res;
+  $('convertResult').classList.remove('hidden'); $('empty').classList.add('hidden');
+  if(!res || !res.ok){ $('convertStatus').className='status err'; $('convertStatus').textContent='转换失败：'+((res&&res.error)||'未知错误'); toast('转换失败'); return; }
+  $('convertStatus').className='status'; $('convertStatus').textContent = '完成：' + (res.fallback?'模板兜底':'DeepSeek 转换') + ' · 尝试 ' + (res.attempts||0) + ' 次';
+  const meta=[];
+  meta.push(`<span class="badge ${res.fallback?'warn':'good'}">${res.fallback?'模板兜底':'DeepSeek 转换'}</span>`);
+  meta.push(`<span>${esc(res.target_label||res.target)}</span>`);
+  meta.push(`<span>${esc(res.provider||'-')} · ${esc(res.model||'-')}</span>`);
+  meta.push(`<span class="muted">${esc(res.created_at||'')}</span>`);
+  $('convertMeta').innerHTML = meta.join(' ');
+  const r = res.raw || {};
+  let rawTxt = '';
+  if((r.fragments||[]).length) rawTxt += '识别片段：\n' + r.fragments.map(f=>`  · ${f.name} [${f.category||''}] → ${f.fragment}`).join('\n') + '\n';
+  if((r.characters||[]).length) rawTxt += `角色（${r.character_count||0} 位）：` + r.characters.join('、') + '｜计数：' + ((r.count_tags||[]).join(', ')||'-') + '\n';
+  if((r.raw_tags||[]).length) rawTxt += '未解析标签：' + r.raw_tags.join(', ') + '\n';
+  if(r.base_anima && res.target==='anima') rawTxt += '组合基础（Anima）：' + r.base_anima + '\n';
+  if(r.base_krea2 && res.target==='krea2') rawTxt += '组合素材（Krea2）：\n  ' + r.base_krea2.replace(/；/g,'\n  ') + '\n';
+  if((r.locks||[]).length) rawTxt += '锁定项：' + r.locks.join(', ') + '\n';
+  $('convertRaw').textContent = rawTxt.trim() || '（无解析信息）';
+  $('convertWarn').textContent = (res.warnings||[]).join('；');
+  $('convertWarn').style.display = (res.warnings||[]).length ? '' : 'none';
+  $('convertPrompt').textContent = res.prompt || '';
+  $('convertNeg').textContent = res.negative || '';
+}
+$('btnConvert').onclick = async () => {
+  if(state.busy) return;
+  const text=$('convertText').value.trim(); if(!text){ toast('先输入中文内容'); $('convertText').focus(); return; }
+  state.busy=true; $('btnConvert').disabled=true; $('btnConvert').textContent='转换中…'; $('convertStatus').className='status'; $('convertStatus').textContent='正在调用 DeepSeek 转换…';
+  try {
+    const res = await fetch('/api/convert', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text, target:$('target').value, fallback_only:$('convertFallback').checked})}).then(x=>x.json());
+    renderConvert(res);
+  } catch(e){ $('convertStatus').className='status err'; $('convertStatus').textContent='请求失败：'+e; toast('请求失败'); }
+  finally { state.busy=false; $('btnConvert').disabled=false; $('btnConvert').textContent='转换成提示词'; }
+};
+$('copyConvertPrompt').onclick = () => { if(state.lastConvert) copyText(state.lastConvert.prompt, '已复制正向'); };
+$('copyConvertNeg').onclick = () => { if(state.lastConvert) copyText(state.lastConvert.negative, '已复制负向'); };
+
+// batch
+function renderBatch(res){
+  state.lastBatch = res;
+  $('batchResult').classList.remove('hidden'); $('empty').classList.add('hidden');
+  if(!res || !res.ok){ $('batchStatus').className='status err'; $('batchStatus').textContent='批量失败：'+((res&&res.error)||'未知错误'); toast('批量失败'); return; }
+  $('batchStatus').className='status'; $('batchStatus').textContent = `完成：${res.unique} 条（原始 ${res.raw_total} 组，去重 ${res.duplicates_removed}）`;
+  const meta=[];
+  meta.push(`<span class="badge good">${res.unique} 条提示词</span>`);
+  meta.push(`<span>${esc(res.target_label||res.target)}</span>`);
+  meta.push(`<span>组合方式：${esc(res.combo_mode)}</span>`);
+  meta.push(`<span class="muted">${esc(res.provider||'-')} · ${esc(res.model||'-')}</span>`);
+  meta.push(`<span class="muted">${esc(res.created_at||'')}</span>`);
+  $('batchMeta').innerHTML = meta.join(' ');
+  $('batchWarn').textContent = (res.warnings||[]).join('；');
+  $('batchWarn').style.display = (res.warnings||[]).length ? '' : 'none';
+  const wrap=$('batchItems'); wrap.innerHTML='';
+  (res.items||[]).forEach((it, idx)=>{
+    const card=document.createElement('div'); card.className='item';
+    card.innerHTML = `
+      <div class="ihead">
+        <span class="ilabel">#${it.index}</span>
+        <span class="badge">${esc(it.label)}</span>
+        <span class="badge ${it.fallback?'warn':'good'}">${it.fallback?'兜底':'LLM'}</span>
+        <span class="spacer"></span>
+        <button class="mini" data-copy-p="${idx}">复制正向</button>
+        <button class="mini" data-copy-n="${idx}">复制负向</button>
+      </div>
+      <div class="ibody">
+        <div class="promptBox">${esc(it.prompt)}</div>
+        <div class="sec">
+          <div class="secHead"><h3>负向提示词</h3></div>
+          <div class="promptBox negBox">${esc(it.negative)}</div>
+        </div>
+      </div>`;
+    wrap.appendChild(card);
+  });
+  wrap.querySelectorAll('[data-copy-p]').forEach(b=>b.onclick=()=>{ const v=res.items[+b.dataset.copyP]; copyText(v.prompt, '已复制 #'+v.index+' 正向'); });
+  wrap.querySelectorAll('[data-copy-n]').forEach(b=>b.onclick=()=>{ const v=res.items[+b.dataset.copyN]; copyText(v.negative, '已复制 #'+v.index+' 负向'); });
+}
+$('btnBatch').onclick = async () => {
+  if(state.busy) return;
+  const hasAny = state.matrix.some(r => r.slice(1).some(x => String(x||'').trim()));
+  if(!hasAny){ toast('先在矩阵里填内容'); return; }
+  state.busy=true; $('btnBatch').disabled=true; $('btnBatch').textContent='组合并生成中…'; $('batchStatus').className='status'; $('batchStatus').textContent='正在组合并调用 DeepSeek 扩写…';
+  try {
+    const res = await fetch('/api/batch', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({matrix:state.matrix, fixed_tags:$('fixedTags').value.trim(), target:$('target').value, combo_mode:$('comboMode').value, n:+$('comboN').value||6, fallback_only:$('batchFallback').checked})}).then(x=>x.json());
+    renderBatch(res);
+  } catch(e){ $('batchStatus').className='status err'; $('batchStatus').textContent='请求失败：'+e; toast('请求失败'); }
+  finally { state.busy=false; $('btnBatch').disabled=false; $('btnBatch').textContent='组合并生成'; }
+};
+$('copyAllBatch').onclick = () => { if(!state.lastBatch) return; const all=state.lastBatch.items.map(x=>`#${x.index} ${x.label}\n${x.prompt}`).join('\n\n'); copyText(all, '已复制全部正向'); };
+
+(async function init(){
+  try{ const cfg=await fetch('/api/config').then(x=>x.json()); renderCfg(cfg); }
+  catch(e){ $('providerBadge').textContent='配置读取失败'; $('providerBadge').className='badge warn'; }
+})();
+</script>
+</body>
+</html>

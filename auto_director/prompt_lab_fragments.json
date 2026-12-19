@@ -1,0 +1,135 @@
+{
+  "_说明": "提示词生成器的素材片段库。标签里可以直接写中文别名（如 荧、火神、雷神、沙滩、海边、冰激凌、笑容）或 ID（如 char_lumine），系统会先解析/组合，再交给 LLM。可自行增删。",
+  "char_lumine": {
+    "category": "character",
+    "name": "Lumine",
+    "aliases": ["荧", "Lumine", "旅行者", "女主"],
+    "fragment": "Lumine (Genshin Impact), short blonde hair, golden eyes, white flower hair ornament",
+    "trigger": "lumine",
+    "lock": ["Lumine", "Genshin Impact"],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "char_mavuika": {
+    "category": "character",
+    "name": "Mavuika",
+    "aliases": ["火神", "玛薇卡", "Mavuika"],
+    "fragment": "Mavuika (Genshin Impact), long red hair, golden eyes",
+    "trigger": "mavuika",
+    "lock": ["Mavuika", "Genshin Impact"],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "char_raiden": {
+    "category": "character",
+    "name": "Raiden Shogun",
+    "aliases": ["雷神", "雷电将军", "雷电", "Raiden Shogun"],
+    "fragment": "Raiden Shogun (Genshin Impact), long purple hair, purple eyes, braided hair",
+    "trigger": "raiden shogun",
+    "lock": ["Raiden Shogun", "Genshin Impact"],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "char_surtr": {
+    "category": "character",
+    "name": "Surtr",
+    "aliases": ["史尔特尔", "Surtr"],
+    "fragment": "Surtr (Arknights), long silver-white hair, red eyes, dark Sarkaz horns",
+    "trigger": "surtr",
+    "lock": ["Surtr", "Arknights"],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "style_quasarcake": {
+    "category": "style",
+    "name": "Quasarcake",
+    "aliases": ["Quasarcake", "@quasarcake", "夸萨蛋糕"],
+    "fragment": "@quasarcake, painterly anime illustration, Japanese character design fused with Western oil-painting sensibility, expressive chiaroscuro, soft layered color blocks, meticulous linework",
+    "trigger": "@quasarcake",
+    "lock": ["Quasarcake"],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "outfit_swimsuit": {
+    "category": "outfit",
+    "name": "泳装",
+    "aliases": ["泳装", "泳衣", "比基尼", "swimsuit", "bikini"],
+    "fragment": "swimsuit",
+    "trigger": "",
+    "lock": [],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "scene_beach": {
+    "category": "scene",
+    "name": "沙滩海边",
+    "aliases": ["沙滩", "海边", "海滩", "海滨", "beach", "seaside", "sea"],
+    "fragment": "beach, seaside, ocean, sunny summer day",
+    "trigger": "",
+    "lock": [],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "action_adjust_glasses": {
+    "category": "action",
+    "name": "扶眼镜",
+    "aliases": ["扶眼镜", "adjusting glasses", "adjust glasses"],
+    "fragment": "adjusting glasses",
+    "trigger": "",
+    "lock": [],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "prop_glasses": {
+    "category": "prop",
+    "name": "眼镜",
+    "aliases": ["眼镜", "glasses"],
+    "fragment": "glasses",
+    "trigger": "",
+    "lock": [],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "prop_icecream": {
+    "category": "prop",
+    "name": "冰激凌",
+    "aliases": ["冰激凌", "冰淇淋", "雪糕", "ice cream", "ice_cream"],
+    "fragment": "ice cream",
+    "trigger": "",
+    "lock": [],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "pose_chair": {
+    "category": "pose",
+    "name": "椅子",
+    "aliases": ["椅子", "椅子坐", "on chair", "chair", "坐在椅子上"],
+    "fragment": "on chair",
+    "trigger": "",
+    "lock": [],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  },
+  "mood_smile": {
+    "category": "mood",
+    "name": "笑容",
+    "aliases": ["笑容", "微笑", "笑", "smile", "smiling"],
+    "fragment": "smile",
+    "trigger": "",
+    "lock": [],
+    "lora": "",
+    "checkpoint": "",
+    "negative": ""
+  }
+}
