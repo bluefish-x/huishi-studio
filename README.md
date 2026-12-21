@@ -7,11 +7,14 @@
 
 你可以直接把下面这段提示词发给你本机的 AI（需要终端和文件读写权限），让它拉取本项目、按你的环境改路径、安装依赖并验证启动。把 `{...}` 换成本机实际值；**API Key 不要发在对话里**，由你本机填写或设置环境变量。
 
+> 先注意：`D:\AI\`、`C:\Users\`、`D:\Programs\` 等只是**作者本机路径示例**，不是项目要求的目录结构；换一台电脑可能根本不存在，**不要照抄或创建这些目录**。先找本机真实路径，找不到就问用户。
+
 ```text
 请帮我拉取并配置公开仓库 https://github.com/bluefish-x/huishi-studio 到 {目标目录}，并自动完成本机配置。
 
-1. 先检查目标目录；为空则 git clone，非空则 git status，不要覆盖已有改动。阅读 README.md、AI_SETUP_PROMPT.md，安装 requirements.txt 依赖。
-2. 按我的环境修改硬编码路径，搜索 D:\AI\、C:\Users\、D:\Programs\，修改：
+1. 先检查目标目录；为空则 git clone，非空则 git status，不要覆盖已有改动。阅读 README.md、AI_SETUP_PROMPT.md、DEPENDENCIES.md，安装 requirements.txt 依赖。
+2. 先做依赖盘点（不要先改代码）：检查本机 Python 版本与路径、pywebview / Pillow 是否安装、WebView2、ComfyUI 是否可达、真实的 ComfyUI output 与 workflows 目录、端口占用；Key 只看存在与否，不要读取/打印。输出「已满足 / 缺失 / 可选」表。D:\AI\、C:\Users\、D:\Programs\ 只是作者示例路径，不是必需目录，不要假设它们存在，也不要创建。
+3. 按本机真实路径替换代码里的硬编码常量（找不到就问我，不要编造）：
    auto_director/comfy_runner.py（OUTPUT、BASE）
    auto_director/studio_workflows.py（COMFY_WF、OUTPUT）
    auto_director/studio_translate.py（OLLAMA_EXE）
@@ -20,11 +23,11 @@
    image_manager/auto_date_folders.py（OUTPUT、INDEX_SCRIPT）
    image_manager/patch_comfyui_view_fallback.py（SERVER，可选，不要擅自运行）
    以及各 .vbs / .bat 里的 Python、脚本路径。
-   我的环境：Python={PYTHON}；ComfyUI={COMFY_DIR}；output={OUTPUT_DIR}；工作流={WF_DIR}；ComfyUI 地址={COMFY_URL}；Ollama={OLLAMA_EXE}。
-3. 复制 auto_director/translate_config.example.json 为 translate_config.json，但不要读取、打印或提交我的 Key；提醒我自己填 Key 或设置环境变量 DEEPSEEK_API_KEY。
-4. 做 python -m py_compile 和 git status 检查；确保 translate_config.json、.session_token、studio.sqlite*、runs.jsonl、bridge/、workflows/、*.log、studio_webview_data/、image_manager/webview_data/、切图结果/、.p*-backup/ 没有被跟踪。
-5. 先启动提示词生成器验证环境：python auto_director/prompt_generator.py --serve --port 8767，检查 http://127.0.0.1:8767/api/config 和页面；再验证工作台 8766、图片库 8765 能启动（工作台会内嵌占用 8775/8777）。
-6. 不要自动出图、跑 GPU、重绘、超分或修改工作流/数据库；不要删除 .anchor 文件；不要 git push / force reset。最后报告：改了哪些文件、启动命令、验证结果、还缺什么。
+   我的环境（未知项先问我）：Python={PYTHON}；ComfyUI={COMFY_DIR}；output={OUTPUT_DIR}；工作流={WF_DIR}；ComfyUI 地址={COMFY_URL}；Ollama={OLLAMA_EXE}。
+4. 复制 auto_director/translate_config.example.json 为 translate_config.json，但不要读取、打印或提交我的 Key；提醒我自己填 Key 或设置环境变量 DEEPSEEK_API_KEY。
+5. 做 python -m py_compile 和 git status 检查；确保 translate_config.json、.session_token、studio.sqlite*、runs.jsonl、bridge/、workflows/、*.log、studio_webview_data/、image_manager/webview_data/、切图结果/、.p*-backup/ 没有被跟踪。
+6. 先启动提示词生成器验证环境：python auto_director/prompt_generator.py --serve --port 8767，检查 http://127.0.0.1:8767/api/config 和页面；再验证工作台 8766、图片库 8765 能启动（工作台会内嵌占用 8775/8777）。缺少 ComfyUI/模型/Key 时说明哪些功能仍不可用，不要自动下载。
+7. 不要自动出图、跑 GPU、重绘、超分或修改工作流/数据库；不要删除 .anchor 文件；不要 git push / force reset。最后报告：依赖检查结果、改了哪些文件、启动命令、验证结果、还缺什么。
 ```
 
 > 仓库是公开源码，**不包含** API Key、个人数据库、生成图片、模型/LoRA、ComfyUI 工作流模板、运行日志和 WebView 缓存。  
@@ -71,6 +74,8 @@
 ---
 
 ## 环境要求
+
+> 完整依赖矩阵（必需/可选/按功能需要）见 [`DEPENDENCIES.md`](DEPENDENCIES.md)。
 
 - Windows 10/11
 - Python **3.12 / 3.13**（作者环境 3.13）
@@ -160,7 +165,9 @@ python image_manager\gallery_server.py --open  # 浏览器版
 | `image_manager/patch_comfyui_view_fallback.py` | `SERVER`（ComfyUI `server.py`，可选） |
 | 各 `.vbs` / `.bat` | Python 路径、脚本路径 |
 
-搜索 `D:\AI\`、`C:\Users\`、`D:\Programs\` 可找到硬编码路径。  
+**关于这些路径**：`D:\AI\`、`C:\Users\`、`D:\Programs\` 是作者本机安装位置，不是项目要求，也不是依赖；换电脑可能不存在，**不要为了匹配代码而创建空目录**。先确认你本机的真实路径再替换；找不到对应项就先问，缺少 ComfyUI/模型/工作流时不会影响提示词生成器等基础功能。
+
+**依赖不是文件夹**：Python 包（`pywebview`、`Pillow`）、WebView2、Python 3.12/3.13 属于运行依赖；ComfyUI、模型/LoRA、工作流、DeepSeek Key/Ollama 属于按功能可选的依赖。完整矩阵、检查顺序和哪些功能不需要 ComfyUI 见 [`DEPENDENCIES.md`](DEPENDENCIES.md)。  
 本地安全环境变量（可选）：`HUISHI_ALLOWED_HOSTS`、`HUISHI_SPLIT_ROOTS`、`HUISHI_TEMPLATE_ROOTS`。
 
 ---
