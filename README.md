@@ -1,35 +1,156 @@
 # 绘世 Studio（Huishi Studio）
 
-本地 AI 出图工作台 + 图片库，面向 **ComfyUI + Krea‑2** 的桌面创作流程（Windows / Python / pywebview）。
+本地 AI 出图创作工具套件：**出图工作台 + 图片库 + 提示词生成器**。  
+面向 Windows / Python / pywebview，围绕 **ComfyUI + Anima / Krea2** 工作流使用。
 
-本仓库包含两个配套应用：
-
-- **绘世出图工作台（`auto_director/`）**：把 ComfyUI 工作流包成「课题」来批量出图——素材/课题、中英双轨提示词、串行引擎、暂停/继续/停止/重试、导演桥、多课题批量队列、运行历史、图片库联动。
-- **绘世图片库（`image_manager/`）**：本地 output 图片索引 + 画廊——连续浏览、评分/精选/废片、项目/角色/标签/备注、自动日期归档、以及 **✂ 左右切图** 工具。
-
-> 这是从个人实际使用中长出来的项目；**不含** API Key、数据库、生成图片、LoRA/模型、ComfyUI 工作流模板、运行日志与 WebView 缓存。使用前需要准备自己的 ComfyUI / 模型 / 工作流。
+> 仓库是公开源码，**不包含** API Key、个人数据库、生成图片、模型/LoRA、ComfyUI 工作流模板、运行日志和 WebView 缓存。  
+> 首次运行会在本机自动建空库、空索引；工作流、模型和 API Key 需要自己准备。
 
 ---
 
-## 功能概览
+## 包含什么
 
-### 出图工作台（`auto_director`）
+### 1. 出图工作台（`auto_director/`）
 
-- **工作流库**：扫描 ComfyUI `user/default/workflows`，识别提示词节点、Seed、分辨率、LoRA、输出节点；从 ComfyUI 生成的一张 PNG 导入模板并自动映射。
-- **课题 / 素材**：角色、场景、动作、风格、镜头、约束六类片段；课题可自由组合模板、比例、MP、Seed 策略、每轮张数与轮数、LoRA 覆盖。
-- **中文创作 / 英文执行**：界面中文提示词，执行英文；支持 DeepSeek 翻译（可选 Ark/OpenAI/Ollama 配置），静态缓存。
-- **AI 补全**：根据课题名/简介生成完整课题与素材建议（不自动复用未选中的旧素材，尊重用户已选素材）。
-- **串行出图引擎**：真实调用 ComfyUI `/prompt` 并轮询 `/history`；暂停、继续、停止、失败重试、跳过、结束；输出自动进日期目录并触发图片库索引。
-- **导演模式（模式 A）**：每轮结束写 `bridge/round_N.json` 等待提示词，界面读取/编辑/继续下一轮。
-- **多课题批量队列**：每个课题单独设置「每轮张数 × 总轮数」，按顺序自动执行；失败/停止暂停整批，可重试当前、跳过当前、停止整批。
-- **运行历史**：每张图的中文提示词、英文、Seed、耗时、输出图；`runs.jsonl` 记录。
+桌面 / 本地网页应用，默认端口 **8766**。
 
-### 图片库（`image_manager`）
+- **工作流库**：扫描 ComfyUI 工作流目录，识别提示词节点、Seed、分辨率、LoRA、输出节点；支持 PNG 模板导入与映射。
+- **自动化任务**：标签矩阵 + 工作流 + 组合方式（笛卡尔积/随机抽取/按位配对）→ AI 批量生成提示词（支持每组合多个变体）→ 串行出图（每条 N 张）→ 历史记录；旧“课题/素材”表保留兼容。
+- **画师库**：收集/收藏画师，一键填入任务的“画风”行并带权重（如 `(@画师名:1.2)`）。
+- **重绘队列**：从图片库把图加入重绘 → 原提示词转中文/可编辑 → 转目标模型提示词 → 排队执行。
+- **4x 超分队列**：从图片库把图加入超分 → 用超分工作流放大 → 结果回图片库索引并可归档到超分历史。
+- **AI 补全 / 翻译**：DeepSeek 为主；可选 Ark / OpenAI 兼容接口 / Ollama 兜底。Key 只保存在本机 `translate_config.json` 或环境变量 `DEEPSEEK_API_KEY`。
+- **运行引擎**：串行提交 ComfyUI `/prompt`，轮询 `/history`，支持暂停/继续/停止/重试/跳过；输出自动进入日期目录并触发图片库索引。
+- **安全层**：`local_auth.py` 对本地 HTTP 服务做 Host/Origin 校验和一次性 token（`X-Huishi-Token`），token 存在本机 `.session_token`。
 
-- 索引 ComfyUI output 的 PNG 元数据（模型、LoRA、Seed、提示词、尺寸等）→ SQLite / CSV；自动日期归档 `YYYY-MM/YYYY-MM-DD/`。
-- 画廊：筛选/搜索/排序、连续浏览、`1–5` 评分、精选/废片/归档、项目/角色/标签/备注、自动保存、`#id=xx` 深链。
-- **✂ 切图**：选择一张图 → 从中间无损切成「原图左边 / 原图右边 / 原图」，三张按 `01_ / 02_ / 03_` 放进一个文件夹；左右半用 PNG 像素级保存，原图按字节复制；支持 PNG/JPG/JPEG/WebP/BMP。
-- ComfyUI 日期归档预览修复补丁（`patch_comfyui_view_fallback.py`）。
+### 2. 提示词生成器（`auto_director/prompt_generator.py` + `prompt_lab.html`）
+
+独立小工具，默认端口 **8767**，**不依赖工作流/ComfyUI**。
+
+- **① 转换**：一段中文 + 选择 Anima / Krea2 → 对应格式的提示词（忠实翻译，不做 A/B）。
+- **② 批量组合**：矩阵第一列是组名，后面是内容列（默认 3 行 × 4 列，可自由增删行/内容列；行、列删除均用 ×；默认全空；列头只写 1、2、3…）。支持笛卡尔积、随机抽取、按位配对；每个组合扩写成一份完整提示词；相同素材自动去重。
+- 中文别名在 `prompt_lab_fragments.json`（荧、火神、雷神、沙滩、海边、冰激凌、笑容、泳装等；可自行增删）；未识别中文交给 LLM 翻译。
+- `batch(..., variants=N, provider=...)` 支持同组合多变体，主要供工作台自动化任务调用。
+- LLM 失败/校验不通过自动重试一次，再失败使用模板兜底（页面会标明）。
+
+### 3. 图片库（`image_manager/`）
+
+默认端口 **8765**；桌面版和浏览器版共用同一套服务。
+
+- 建立 ComfyUI output 图片索引（SQLite/CSV，手动重建或自动日期归档后重建）。
+- 画廊：筛选/搜索/排序、连续浏览、1–5 星评分、精选/废片/归档、项目/角色/标签/备注、自动保存、深链。
+- 看图弹窗：放大、五星评分、精选，以及「加入重绘」「加入超分」入口。
+- **✂ 左右切图**：无损切成左半/右半/原图三份，原图字节复制；支持 PNG/JPG/JPEG/WebP/BMP。
+- 日期归档器 `auto_date_folders.py`：按日期移动图片，并用隐藏 `.anchor` 文件避免 ComfyUI SaveImage 文件名重复（**不要手动删除 anchor**）。
+- `patch_comfyui_view_fallback.py`：可选给 ComfyUI `server.py` 的 `/view` 增加日期目录递归查找（自动备份，可回滚）。
+
+---
+
+## 环境要求
+
+- Windows 10/11
+- Python **3.12 / 3.13**（作者环境 3.13）
+- WebView2 运行时（pywebview 桌面窗口需要）
+- `pip install -r requirements.txt`：`pywebview>=6.0`、`Pillow>=10.0`
+- ComfyUI（工作台真实出图 / 图片库扫描需要）：默认 `http://127.0.0.1:8188`
+- 模型/LoRA/工作流（自带或自己导入；仓库不附带）
+- DeepSeek API Key（提示词生成器、AI 补全、翻译；可用 Ollama 兜底）
+- Ollama（可选）
+
+---
+
+## 快速开始（PowerShell）
+
+```powershell
+git clone https://github.com/bluefish-x/huishi-studio.git
+cd huishi-studio
+pip install -r requirements.txt
+
+# 1) 配置 LLM key（不要提交 translate_config.json）
+Copy-Item auto_director\translate_config.example.json auto_director\translate_config.json
+# 编辑 auto_director\translate_config.json 填入 DeepSeek Key
+# 或者使用环境变量：$env:DEEPSEEK_API_KEY = "你的 Key"
+```
+
+### 启动提示词生成器（最先可用，不依赖 ComfyUI）
+
+```powershell
+python auto_director\prompt_generator.py --serve --port 8767 --open
+```
+
+### 启动工作台
+
+```powershell
+python auto_director\studio_app.py
+# 打开 http://127.0.0.1:8766/
+```
+
+工作台会顺带拉起图片库（8775）和提示词生成器（8777）供内部 iframe 使用；独立启动时默认端口是 8765 / 8767，避免冲突。
+
+### 启动图片库
+
+```powershell
+python image_manager\gallery_app.py          # 桌面窗口（8765）
+python image_manager\gallery_server.py --open  # 浏览器版
+```
+
+### 启动脚本
+
+双击 `auto_director\start_studio.vbs` / `启动绘世工作台.vbs` / `启动工作台.vbs` / `启动提示词生成器.vbs`，或图片库的 `.vbs`。  
+**注意：仓库里的 `.vbs` 和 `.bat` 是作者机器的绝对路径，换电脑必须先改。**
+
+---
+
+## 配置与本地路径
+
+### LLM 配置
+
+`auto_director/translate_config.json`（模板：`translate_config.example.json`）：
+
+```json
+{
+  "provider": "deepseek",
+  "fallback_ollama": true,
+  "deepseek": {
+    "api_key": "你的 Key",
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-chat"
+  }
+}
+```
+
+- 也可以用环境变量 `DEEPSEEK_API_KEY`；工作台设置页可填写/测试。
+- 支持 `deepseek` / `ark` / `openai` / `ollama`；不填 Key 时提示词生成器仍可用模板兜底，但中文翻译/审美扩写会降级。
+
+### 需要按本机情况修改的路径
+
+| 文件 | 常量 / 内容 |
+|---|---|
+| `auto_director/comfy_runner.py` | `OUTPUT`（ComfyUI output 目录）、`BASE`（默认 `http://127.0.0.1:8188`） |
+| `auto_director/studio_workflows.py` | `COMFY_WF`（ComfyUI 工作流目录）、`OUTPUT` |
+| `auto_director/studio_translate.py` | `OLLAMA_EXE`（Ollama 路径；不用可改/留空） |
+| `auto_director/studio_runner.py`、`studio_redraw.py`、`studio_upscale.py` | 引用 `comfy_runner.OUTPUT`；如单独改路径需同步 |
+| `image_manager/gallery_server.py` | `OUTPUT`（ComfyUI output 目录） |
+| `image_manager/index_output.py` | `DEFAULT_OUTPUT` |
+| `image_manager/auto_date_folders.py` | `OUTPUT`、`INDEX_SCRIPT` |
+| `image_manager/patch_comfyui_view_fallback.py` | `SERVER`（ComfyUI `server.py`，可选） |
+| 各 `.vbs` / `.bat` | Python 路径、脚本路径 |
+
+搜索 `D:\AI\`、`C:\Users\`、`D:\Programs\` 可找到硬编码路径。  
+本地安全环境变量（可选）：`HUISHI_ALLOWED_HOSTS`、`HUISHI_SPLIT_ROOTS`、`HUISHI_TEMPLATE_ROOTS`。
+
+---
+
+## 功能流程简述
+
+```text
+提示词生成器：中文输入 / 标签矩阵 → 别名解析 + 组合 → DeepSeek → 提示词（可复制）
+工作台：工作流库 → 自动化任务（矩阵 + 工作流 + 组合方式）→ 生成提示词（多变体）
+        → 串行出图 → 历史 / 图片库索引 → 评分/精选 → 重绘 / 超分 → 再入图片库
+图片库：扫描 ComfyUI output → 索引 → 筛选/浏览/评分/分类/切图/重绘/超分
+```
+
+不绑定任何特定机场/账号/模型下载；仓库只提供本地工具代码。
 
 ---
 
@@ -37,95 +158,67 @@
 
 ```text
 huishi-studio/
-├─ auto_director/            # 绘世出图工作台
-│  ├─ studio.html            # 工作台前端（单页）
-│  ├─ studio_app.py          # pywebview 入口
-│  ├─ studio_server.py       # 本地 HTTP API（默认 8766）
-│  ├─ studio_runner.py       # 出图引擎 / 批量队列 / 导演桥
-│  ├─ studio_topics.py       # 课题、素材、变体、翻译
-│  ├─ studio_workflows.py    # ComfyUI 工作流扫描 / 模板映射
-│  ├─ studio_translate.py    # 翻译与 LLM 配置
-│  ├─ studio_ai.py           # AI 补全课题
-│  ├─ comfy_runner.py        # ComfyUI API 与 LoRA 处理
-│  ├─ translate_config.example.json
-│  └─ *.md                   # 规划书 / 各阶段验收 / 示例一说明等
-├─ image_manager/            # 绘世图片库
-│  ├─ gallery.html           # 画廊前端（含 ✂ 切图）
-│  ├─ gallery_app.py         # pywebview 入口
-│  ├─ gallery_server.py      # 本地画廊服务器（默认 8765）
-│  ├─ index_output.py        # 扫描元数据 → SQLite/CSV
-│  ├─ auto_date_folders.py   # 自动日期归档
+├─ auto_director/
+│  ├─ studio_app.py            # 工作台桌面入口
+│  ├─ studio_server.py         # 工作台 HTTP API（8766）
+│  ├─ studio.html              # 工作台前端
+│  ├─ studio_runner.py         # 出图/重绘/超分/批量队列引擎
+│  ├─ studio_tasks.py          # 自动化任务（矩阵 → 提示词 → 图）
+│  ├─ studio_artists.py        # 画师库
+│  ├─ studio_redraw.py         # 重绘队列
+│  ├─ studio_upscale.py        # 超分队列
+│  ├─ studio_topics.py         # 旧课题/素材/变体
+│  ├─ studio_workflows.py      # ComfyUI 工作流扫描/映射
+│  ├─ studio_translate.py      # 翻译与 LLM 配置
+│  ├─ studio_ai.py             # AI 补全
+│  ├─ prompt_generator.py      # 提示词生成器后端
+│  ├─ prompt_lab.html          # 提示词生成器页面（8767）
+│  ├─ prompt_lab_fragments.json
+│  ├─ local_auth.py            # 本地服务安全校验
+│  └─ *.vbs / *.md
+├─ image_manager/
+│  ├─ gallery_app.py           # 图片库桌面入口
+│  ├─ gallery_server.py        # 图片库 HTTP 服务（8765）
+│  ├─ gallery.html
+│  ├─ index_output.py          # output 索引
+│  ├─ auto_date_folders.py     # 日期归档 + anchor
 │  ├─ patch_comfyui_view_fallback.py
-│  └─ README.md
+│  ├─ local_auth.py
+│  └─ *.vbs / *.bat / *.md
+├─ huishi-ui.css               # 共享 UI 样式
 ├─ requirements.txt
 └─ .gitignore
 ```
 
----
-
-## 快速开始
-
-环境：Windows 10/11、Python 3.12/3.13、WebView2 运行时、ComfyUI（已验证 0.49.2，默认 `http://127.0.0.1:8188`）、Krea‑2 相关模型/LoRA。
-
-```powershell
-pip install -r requirements.txt
-
-# 1) 配置翻译 / AI 补全（按需；不配置也能用基础功能）
-copy auto_director\translate_config.example.json auto_director\translate_config.json
-# 编辑 translate_config.json，填入自己的 API Key
-
-# 2) 按本机路径修改脚本里的常量（见下）
-# 3) 启动
-python auto_director\studio_app.py      # 工作台（默认 http://127.0.0.1:8766）
-python image_manager\gallery_app.py     # 图片库（默认 http://127.0.0.1:8765）
-```
-
-### 需要按本机修改的路径
-
-仓库里为了保持可读性，保留了一些原作者的本地路径；换机器时请改：
-
-- `auto_director/studio_workflows.py`：ComfyUI `user/default/workflows`、`output` 路径；
-- `auto_director/studio_runner.py` / `comfy_runner.py`：ComfyUI 地址、output、应用目录；
-- `image_manager/gallery_server.py`：`OUTPUT`（ComfyUI output）；
-- `image_manager/auto_date_folders.py`、`index_output.py`：output 与索引路径；
-- `image_manager/切图结果/`：切图输出目录（默认在 `image_manager` 下）。
-
-### 工作流准备
-
-工作台需要一个已导入模板的 ComfyUI 工作流：
-
-1. 在 ComfyUI 里打开并运行你的工作流，生成一张 PNG；
-2. 工作台 → 工作流库 → 导入模板（选这张 PNG / 指定输出节点，如 2ST 的 `271`）；
-3. 在课题里绑定该工作流并运行。
-
-仓库**不包含** `auto_director/workflows/`（模板 PNG/API 提示词）、`studio.sqlite`、`runs.jsonl`、`bridge/`、WebView 缓存、日志——这些会在首次使用时自动生成，或由 ComfyUI 侧准备。
+AI 配置提示词见 [`AI_SETUP_PROMPT.md`](AI_SETUP_PROMPT.md)。
 
 ---
 
-## 未包含 / 请勿提交
+## 安全与隐私
 
-- `auto_director/translate_config.json`：**API Key**（仓库只提供 `translate_config.example.json`，`.gitignore` 已忽略真实配置文件）
-- `auto_director/studio.sqlite`、`runs.jsonl`、`bridge/`、`workflows/`：个人课题、历史、导演桥、工作流模板
-- `image_manager/切图结果/`、`webview_data/`、`*.log`
-- 生成图片、LoRA/模型文件、参考图、截图（版权/隐私/体积原因）
-- `复盘_为什么中道崩殂.md` 等个人复盘文档（如需要可自行加入）
+**不要提交 / 公开以下内容：**
 
-> 安全提示：不要把 `translate_config.json`、任何 API Key 或 `studio.sqlite` 推到公开仓库；如果不慎提交过 Key，请立刻去对应平台吊销并重新生成。
+- `auto_director/translate_config.json`、`.env`、任何 API Key
+- `auto_director/.session_token`、`image_manager/.session_token`
+- `auto_director/studio.sqlite*`、`runs.jsonl`、`bridge/`、`workflows/`（导入模板）
+- 日志、`studio_webview_data/`、`image_manager/webview_data/`
+- `image_manager/切图结果/`、`output/`、`output/索引/`（索引/缩略图）
+- `.p*-backup/`（本地备份）
 
----
-
-## 已知限制
-
-- 强 Windows / 本机路径 与 ComfyUI 版本（0.49.2 验证）；跨平台/跨机器需要改路径与少量 ctypes/pywebview 相关代码。
-- 出图引擎串行执行；ComfyUI 单卡 8GB 下 2ST 约 4–5 分钟/张。
-- 未附带自动化测试；代码以个人使用为主，接口与数据库结构可能随迭代变化。
-- 图片库的 `切图` 是对解码后像素做无损裁切；EXIF 方向会按显示方向转正；原图字节不变。
-- 尚未添加开源许可证；如需公开/商用，请先选择并补充 LICENSE。
+仓库 `.gitignore` 已覆盖这些项。克隆后首次运行时这些文件会在本地重新生成；如果对接公共仓库，请先运行 `git status` 确认没有敏感文件。
 
 ---
 
-## 相关文档
+## 常见问题
 
-- 工作台：[auto_director/README.md](auto_director/README.md)、[规划书](auto_director/规划书.md)、[示例一说明](auto_director/示例一说明.md)
-- 图片库：[image_manager/README.md](image_manager/README.md)
-- 阶段验收：`auto_director/Phase1_验收.md`、`Phase2_验收.md`、`Phase3_验收.md`、`Phase3_批量运行与LoRA.md`
+- **启动后页面提示未连接**：确认 Python 依赖已安装、端口 8765/8766/8767 未被占用、WebView2 已安装。
+- **工作台没有工作流**：把 ComfyUI 工作流 JSON 放在 `COMFY_WF` 对应目录后，在工作台「工作流」页重新扫描；真实出图需要 ComfyUI 在 `8188`。
+- **提示词生成器返回兜底**：检查 `DEEPSEEK_API_KEY` / `translate_config.json` 和网络；未识别中文/LLM 失败时会用模板兜底。
+- **图片库为空**：确认 `gallery_server.py` 的 `OUTPUT` 指向实际 ComfyUI output，并点击「重新扫描」或运行 `image_manager\重建索引.bat`。
+- **模型/LoRA/工作流不匹配**：本仓库不附带它们，需按你的 ComfyUI 环境准备并在工作台映射。
+
+---
+
+## 许可 / 使用范围
+
+本项目是个人创作流程的本地工具源码集合，公开供学习、参考、修改与自用；第三方模型、LoRA、工作流、字体、图标等资源请遵守各自许可。仓库不包含任何 API Key 或用户图片数据。
