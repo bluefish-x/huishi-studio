@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 import comfy_runner as cr
+import local_auth as la
 import studio_topics as st
 import studio_translate as stx
 import studio_workflows as sw
@@ -93,6 +94,7 @@ CREATE TABLE IF NOT EXISTS run_jobs (
     seed_mode TEXT DEFAULT 'random',
     seed_value TEXT DEFAULT '',
     aspect TEXT DEFAULT '',
+    input_image TEXT DEFAULT '',
     status TEXT DEFAULT 'pending',
     note TEXT DEFAULT '',
     scene TEXT DEFAULT '',
@@ -161,6 +163,9 @@ def _migrate(con):
         # 每张图可以有独立比例：同一套提示词出 16:9 + 9:16 两张
         if "aspect" not in have:
             con.execute("ALTER TABLE run_jobs ADD COLUMN aspect TEXT DEFAULT ''")
+        # 图生图重绘：这张图要读的输入图（图片库里的绝对路径）
+        if "input_image" not in have:
+            con.execute("ALTER TABLE run_jobs ADD COLUMN input_image TEXT DEFAULT ''")
         con.commit()
     except Exception as e:
         # 迁移失败会让「每条提示词独立负面」静默失效，出图结果不对却查不出原因
@@ -532,6 +537,181 @@ class Runner:
                 con.execute("UPDATE runs SET status='running', started_at=?, updated_at=? WHERE id=?", (ts, ts, run_id))
                 con.execute("UPDATE auto_tasks SET status='running', error='', last_run_id=?, updated_at=? WHERE id=?",
                             (run_id, ts, int(task_id)))
+                con.commit()
+                rid = run_id
+            finally:
+                con.close()
+        self._ensure_worker(rid)
+        return self.detail(rid, with_comfy=True), ""
+
+    def start_redraw_run(self, items, cfg=None):
+        """从重绘队列启动一次 I2I 运行。
+
+        items: [{image_path, prompt, negative, seed, aspect, redraw_queue_id}, ...]
+               每项 = 一张输入图 × 一套已转换好的提示词。
+        cfg:    {workflow_id, denoise, megapixels, per_image, seed_mode, seed_value}
+               per_image = 每张输入图换 seed 出几张。
+        """
+        cfg = cfg or {}
+        items = [dict(x) for x in (items or []) if x.get("image_path")]
+        if not items:
+            return None, "重绘队列里没有可执行的项"
+        if not _comfy_ok():
+            return None, "ComfyUI（127.0.0.1:8188）未连接，无法开始重绘"
+        for it in items:
+            p = Path(it["image_path"])
+            if not p.is_file():
+                return None, "输入图不存在：%s" % it["image_path"]
+            # 拒绝 output 目录之外的输入图：避免把任意本地文件通过重绘上传给 ComfyUI
+            if not la.path_allowed(p, [OUTPUT]):
+                return None, "输入图不在 output 目录内，拒绝重绘：%s" % it["image_path"]
+        with self.lock:
+            con = connect()
+            try:
+                act = self.active_run_id(con)
+                if act:
+                    return None, "已有运行 #%d 在进行/暂停/等待；请先结束它" % act
+                ab = con.execute("SELECT id FROM run_batches WHERE status IN ('running','paused') "
+                                 "ORDER BY id DESC LIMIT 1").fetchone()
+                if ab:
+                    return None, "批量运行 #%d 进行中；请先处理" % ab["id"]
+                wf = sw.get_workflow(int(cfg.get("workflow_id") or 0), con)
+                if not wf:
+                    return None, "重绘配置里没有选工作流，或工作流不存在"
+                if not wf.get("ready"):
+                    return None, "选中的工作流尚未就绪（先在工作流页导入模板并标为就绪）"
+                mapping = wf.get("mapping") or {}
+                imgs = mapping.get("image_inputs") or []
+                if not imgs:
+                    return None, "选中的工作流没有 LoadImage 输入图映射，不能用于图生图重绘"
+                if not mapping.get("prompt"):
+                    return None, "选中的工作流没有提示词映射，无法写入重绘提示词"
+                if not wf.get("template_png_path") or not Path(wf["template_png_path"]).exists():
+                    return None, "工作流模板 PNG 不存在；请重新导入"
+                chosen = wf.get("output_nodes") or mapping.get("output_candidates") or []
+                if not chosen:
+                    return None, "工作流未选择输出节点"
+                per = max(1, min(20, int(cfg.get("per_image") or 1)))
+                seed_mode = cfg.get("seed_mode") or "random"
+                seed_value = cfg.get("seed_value") or ""
+                mp = float(cfg.get("megapixels") or 1.0)
+                denoise = max(0.0, min(1.0, float(cfg.get("denoise") or 0.5)))
+                try:
+                    wf_seed = str(wf.get("seed_value") or "")
+                except Exception:
+                    wf_seed = ""
+                plan = {
+                    "task_id": 0, "topic_id": 0, "topic_title": "重绘队列",
+                    "workflow_id": wf["id"], "workflow_name": wf.get("display_name") or wf.get("name"),
+                    "mode": "auto", "rounds": len(items), "per_round": per,
+                    "total_jobs": len(items) * per,
+                    "aspect": "", "aspects": [],
+                    "megapixels": mp, "seed_mode": seed_mode, "seed_value": seed_value,
+                    "loras": [], "output_nodes": [str(x) for x in chosen],
+                    "template": wf.get("template_png") or "", "prompt_target": mapping.get("prompt"),
+                    "negative": "", "timeout": JOB_TIMEOUT,
+                    "source": "redraw", "kind": "i2i", "denoise": denoise,
+                }
+                ts = now()
+                con.execute(
+                    """INSERT INTO runs (topic_id,topic_title,workflow_id,workflow_name,mode,status,rounds,per_round,current_round,plan_json,created_at,started_at,updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (0, "重绘队列（%d 张）" % len(items), wf["id"], wf.get("display_name") or wf.get("name"),
+                     "auto", "queued", len(items), per, 0, json.dumps(plan, ensure_ascii=False), ts, ts, ts))
+                run_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+                job_index = 0
+                for ii, it in enumerate(items):
+                    for k in range(per):
+                        seed = _pick_seed(seed_mode, seed_value, job_index, wf_seed)
+                        note = Path(it["image_path"]).name
+                        if per > 1:
+                            note = "%s · 第%d张" % (note, k + 1)
+                        con.execute(
+                            """INSERT INTO run_jobs (run_id,job_index,round_no,slot,prompt,prompt_zh,negative,seed,seed_mode,seed_value,aspect,input_image,status,note,source,updated_at)
+                               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            (run_id, job_index, ii + 1, k + 1, it.get("prompt") or "", it.get("prompt_zh") or "",
+                             it.get("negative") or "", seed, seed_mode, seed_value, it.get("aspect") or "",
+                             it["image_path"], "pending", note, "redraw", ts))
+                        job_index += 1
+                con.execute("UPDATE runs SET status='running', started_at=?, updated_at=? WHERE id=?", (ts, ts, run_id))
+                con.commit()
+                rid = run_id
+            finally:
+                con.close()
+        self._ensure_worker(rid)
+        return self.detail(rid, with_comfy=True), ""
+
+    def start_upscale_run(self, items, cfg=None):
+        """从超分队列启动一次 4x 超分运行。
+
+        items: [{image_path, upscale_queue_id}, ...]
+        cfg:   {workflow_id}（须为 kind=upscale 的工作流）
+        复用 runs/run_jobs 机制，只是 plan.kind='upscale'，_execute_job 会跳过
+        提示词/seed/negative 注入，仅上传输入图写进 LoadImage。
+        """
+        cfg = cfg or {}
+        items = [dict(x) for x in (items or []) if x.get("image_path")]
+        if not items:
+            return None, "超分队列里没有可执行的项"
+        if not _comfy_ok():
+            return None, "ComfyUI（127.0.0.1:8188）未连接，无法开始超分"
+        for it in items:
+            p = Path(it["image_path"])
+            if not p.is_file():
+                return None, "输入图不存在：%s" % it["image_path"]
+            if not la.path_allowed(p, [OUTPUT]):
+                return None, "输入图不在 output 目录内，拒绝超分：%s" % it["image_path"]
+        with self.lock:
+            con = connect()
+            try:
+                act = self.active_run_id(con)
+                if act:
+                    return None, "已有运行 #%d 在进行/暂停/等待；请先结束它" % act
+                ab = con.execute("SELECT id FROM run_batches WHERE status IN ('running','paused') "
+                                 "ORDER BY id DESC LIMIT 1").fetchone()
+                if ab:
+                    return None, "批量运行 #%d 进行中；请先处理" % ab["id"]
+                wf = sw.get_workflow(int(cfg.get("workflow_id") or 0), con)
+                if not wf:
+                    return None, "超分配置里没有选工作流，或工作流不存在"
+                if not wf.get("ready"):
+                    return None, "超分工作流尚未就绪"
+                mapping = wf.get("mapping") or {}
+                if mapping.get("kind") != "upscale":
+                    return None, "选中的工作流不是超分工作流（kind≠upscale）"
+                imgs = mapping.get("image_inputs") or []
+                if not imgs:
+                    return None, "超分工作流没有 LoadImage 输入图映射"
+                if not wf.get("template_png_path") or not Path(wf["template_png_path"]).exists():
+                    return None, "超分工作流模板 PNG 不存在；请重新导入"
+                chosen = wf.get("output_nodes") or mapping.get("output_candidates") or []
+                if not chosen:
+                    return None, "超分工作流未选择输出节点"
+                plan = {
+                    "task_id": 0, "topic_id": 0, "topic_title": "超分队列",
+                    "workflow_id": wf["id"], "workflow_name": wf.get("display_name") or wf.get("name"),
+                    "mode": "auto", "rounds": len(items), "per_round": 1,
+                    "total_jobs": len(items), "aspect": "", "aspects": [],
+                    "megapixels": 0, "seed_mode": "fixed", "seed_value": "0",
+                    "loras": [], "output_nodes": [str(x) for x in chosen],
+                    "template": wf.get("template_png") or "", "prompt_target": "",
+                    "negative": "", "timeout": JOB_TIMEOUT,
+                    "source": "upscale", "kind": "upscale",
+                }
+                ts = now()
+                con.execute(
+                    """INSERT INTO runs (topic_id,topic_title,workflow_id,workflow_name,mode,status,rounds,per_round,current_round,plan_json,created_at,started_at,updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (0, "超分队列（%d 张）" % len(items), wf["id"], wf.get("display_name") or wf.get("name"),
+                     "auto", "queued", len(items), 1, 0, json.dumps(plan, ensure_ascii=False), ts, ts, ts))
+                run_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+                for ii, it in enumerate(items):
+                    con.execute(
+                        """INSERT INTO run_jobs (run_id,job_index,round_no,slot,prompt,prompt_zh,negative,seed,seed_mode,seed_value,aspect,input_image,status,note,source,updated_at)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (run_id, ii, ii + 1, 1, "", "", "", 0, "fixed", "0", "",
+                         it["image_path"], "pending", Path(it["image_path"]).name, "upscale", ts))
+                con.execute("UPDATE runs SET status='running', started_at=?, updated_at=? WHERE id=?", (ts, ts, run_id))
                 con.commit()
                 rid = run_id
             finally:
@@ -926,22 +1106,39 @@ class Runner:
                 raise RuntimeError("模板 PNG 不存在：%s" % tpl)
             t, _w, _h = cr.ix.read_png(tpl)
             pr = copy.deepcopy(json.loads(t["prompt"]))
-            changed = cr.apply_prompt(pr, job["prompt"])
-            if not changed:
-                raise RuntimeError("未能写入提示词（提示词节点映射失效）")
-            # 负面提示词：优先用每条任务自己的，其次用运行级的。
-            # （原来这里从没调用过 apply_negative，plan 里的 negative 一直是摆设。）
-            neg = (job.get("negative") or "").strip() or (plan.get("negative") or "").strip()
-            if neg:
-                cr.apply_negative(pr, neg)
-            seed_changed = cr.apply_seed(pr, int(job["seed"]))
-            if not seed_changed:
-                raise RuntimeError("未能写入 Seed（Seed 节点映射失效）")
-            # 比例：优先用这张图自己的（多比例出图），否则用运行级的
-            cr.apply_resolution(pr, (job.get("aspect") or plan.get("aspect")) or None,
-                                plan.get("megapixels") or None)
-            if plan.get("loras"):
-                cr.apply_loras(pr, plan["loras"])
+            # 纯超分（UpscaleModelLoader + ImageUpscaleWithModel）：只有 LoadImage 一个输入，
+            # 没有提示词/seed/negative/分辨率节点。只上传图并写进 LoadImage，其余注入全跳过。
+            # 注意必须在写 prompt/seed 之前分流，否则会因「映射失效」误判失败。
+            if plan.get("kind") == "upscale":
+                if not (job.get("input_image") or "").strip():
+                    raise RuntimeError("超分任务缺少输入图")
+                up = cr.upload_image(job["input_image"])
+                if not cr.apply_input_image(pr, up["value"]):
+                    raise RuntimeError("工作流里没有 LoadImage 节点，无法做超分")
+            else:
+                # I2I 重绘：先把这张 job 的输入图上传到 ComfyUI，再写进 LoadImage 节点。
+                # 用 ComfyUI input 目录里的文件名（不是绝对路径），这正是 LoadImage 要的格式。
+                if plan.get("kind") == "i2i" and (job.get("input_image") or "").strip():
+                    up = cr.upload_image(job["input_image"])
+                    if not cr.apply_input_image(pr, up["value"]):
+                        raise RuntimeError("工作流里没有 LoadImage 节点，无法做图生图重绘")
+                    cr.apply_denoise(pr, plan.get("denoise") or 0.5)
+                changed = cr.apply_prompt(pr, job["prompt"])
+                if not changed:
+                    raise RuntimeError("未能写入提示词（提示词节点映射失效）")
+                # 负面提示词：优先用每条任务自己的，其次用运行级的。
+                # （原来这里从没调用过 apply_negative，plan 里的 negative 一直是摆设。）
+                neg = (job.get("negative") or "").strip() or (plan.get("negative") or "").strip()
+                if neg:
+                    cr.apply_negative(pr, neg)
+                seed_changed = cr.apply_seed(pr, int(job["seed"]))
+                if not seed_changed:
+                    raise RuntimeError("未能写入 Seed（Seed 节点映射失效）")
+                # 比例：优先用这张图自己的（多比例出图），否则用运行级的
+                cr.apply_resolution(pr, (job.get("aspect") or plan.get("aspect")) or None,
+                                    plan.get("megapixels") or None)
+                if plan.get("loras"):
+                    cr.apply_loras(pr, plan["loras"])
             chosen = set(str(x) for x in (plan.get("output_nodes") or []))
             kept = []
             for nid, node in list(pr.items()):

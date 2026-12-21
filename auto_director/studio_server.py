@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """绘世出图工作台 · 本地服务（Phase 1：工作流库 API + 静态页面）。"""
 
+import base64
 import json
 import mimetypes
 import os
@@ -23,6 +24,9 @@ import studio_translate as stx  # noqa: E402
 import studio_runner as sr  # noqa: E402
 import studio_ai as sai  # noqa: E402
 import prompt_generator as pg  # noqa: E402
+import studio_redraw as srd  # noqa: E402 重绘闭环（阶段 4/5）
+import studio_upscale as sup  # noqa: E402 超分队列
+import studio_artists as sart  # noqa: E402 画师库
 
 RUNNER = sr.Runner()
 
@@ -109,6 +113,8 @@ class Handler(BaseHTTPRequestHandler):
     def read_json(self):
         try:
             n = int(self.headers.get("Content-Length", 0))
+            if n > 32 * 1024 * 1024:  # 请求体硬上限，防止超大 body 吃满内存
+                return {}
             body = self.rfile.read(n) if n else b""
             return json.loads(body.decode("utf-8")) if body else {}
         except Exception:
@@ -126,6 +132,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if p in ("/", "/index.html"):
                 self.send_html(HTML)
+            elif p == "/ui.css":
+                self.send_file(HERE.parent / "huishi-ui.css", "text/css; charset=utf-8", cache=True)
             elif p == "/favicon.ico":
                 self.send_response(204); self.end_headers()
             elif p == "/api/overview":
@@ -156,6 +164,46 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": bool(t), "item": t})
             elif p == "/api/settings/translate":
                 self.send_json({"ok": True, "settings": stx.public_config()})
+            elif p == "/api/redraw/config":
+                self.send_json({"ok": True, "item": srd.get_config(),
+                                "workflows": srd.i2i_workflows(),
+                                "targets": [{"key": k, "label": v["label"]} for k, v in pg.TARGETS.items()]})
+            elif p == "/api/redraw/queue":
+                self.send_json({"ok": True, "items": srd.queue_list(
+                    status=(q.get("status") or [""])[0], limit=300)})
+            elif p == "/api/redraw/history":
+                self.send_json({"ok": True, "items": srd.history_list(limit=300)})
+            elif p == "/api/redraw/result-image":
+                # 结果图缩略图：run_jobs.output_path 是相对 OUTPUT 的路径，做 containment 校验后返回
+                rel = urllib.parse.unquote((q.get("path") or [""])[0])
+                src = (srd.OUTPUT / rel).resolve()
+                if not rel or not la.path_allowed(src, [srd.OUTPUT]) or not src.is_file():
+                    self.send_error(404); return
+                self.send_file(src, cache=True)
+            elif p == "/api/upscale/config":
+                self.send_json({"ok": True, "item": sup.get_config(),
+                                "workflows": sup.upscale_workflows()})
+            elif p == "/api/upscale/queue":
+                self.send_json({"ok": True, "items": sup.queue_list(limit=300)})
+            elif p == "/api/upscale/history":
+                self.send_json({"ok": True, "items": sup.history_list(limit=300)})
+            elif p == "/api/upscale/result-image":
+                rel = urllib.parse.unquote((q.get("path") or [""])[0])
+                src = (sup.OUTPUT / rel).resolve()
+                if not rel or not la.path_allowed(src, [sup.OUTPUT]) or not src.is_file():
+                    self.send_error(404); return
+                self.send_file(src, cache=True)
+            elif p == "/api/artists":
+                items = sart.list_artists(q=(q.get("q", [""])[0] or "").strip())
+                self.send_json({"ok": True, "total": len(items), "items": items, "limit": sart.MAX_ARTISTS})
+            elif p == "/api/artists/export":
+                self.send_json({"ok": True, "data": sart.export_data()})
+            elif re.fullmatch(r"/api/artists/\d+/image", p):
+                aid = int(p.split("/")[3])
+                src = sart.image_path(aid).resolve()
+                if not la.path_allowed(src, [sart.IMAGE_DIR]) or not src.is_file():
+                    self.send_error(404); return
+                self.send_file(src, cache=False)
             elif p == "/api/tasks/meta":
                 self.send_json({
                     "ok": True,
@@ -311,8 +359,38 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     self.send_json({"ok": False, "error": str(e)}, 400); return
                 self.send_json({"ok": True, "settings": stx.public_config()})
+            elif p == "/api/artists":
+                d = self.read_json()
+                res = sart.add_artists(d.get("names", d.get("name", "")), note=d.get("note", ""))
+                self.send_json(res)
+            elif p == "/api/artists/import":
+                res = sart.import_data(self.read_json())
+                self.send_json(res)
+            elif re.fullmatch(r"/api/artists/\d+/update", p):
+                item, err = sart.update_artist(int(p.split("/")[3]), self.read_json())
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/artists/\d+/delete", p):
+                self.send_json({"ok": sart.delete_artist(int(p.split("/")[3]))})
+            elif re.fullmatch(r"/api/artists/\d+/image", p):
+                aid = int(p.split("/")[3])
+                d = self.read_json()
+                raw = b""
+                try:
+                    b64 = str(d.get("data", "") or "")
+                    if "," in b64[:100] and b64.strip().startswith("data:"):
+                        b64 = b64.split(",", 1)[1]
+                    raw = base64.b64decode(b64, validate=True)
+                except Exception:
+                    raw = b""
+                ok, err = sart.save_image(aid, raw)
+                self.send_json({"ok": ok, "error": err})
+            elif re.fullmatch(r"/api/artists/\d+/image/remove", p):
+                self.send_json({"ok": sart.remove_image(int(p.split("/")[3]))})
             elif p == "/api/tasks/estimate":
                 self.send_json(stk.estimate(self.read_json()))
+            elif re.fullmatch(r"/api/tasks/\d+/duplicate", p):
+                item, err = stk.duplicate_task(int(p.split("/")[3]))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
             elif p == "/api/tasks":
                 d = self.read_json()
                 item, err = stk.save_task(d)
@@ -332,6 +410,96 @@ class Handler(BaseHTTPRequestHandler):
             elif re.fullmatch(r"/api/tasks/\d+/start", p):
                 item, err = RUNNER.start_task_run(int(p.split("/")[3]))
                 self.send_json({"ok": bool(item), "error": err, "item": item})
+            # ---------- 重绘闭环 ----------
+            elif p == "/api/redraw/config":
+                d = self.read_json()
+                item, err = srd.save_config(d)
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/redraw/\d+/to-zh", p):
+                item, err = srd.to_zh(int(p.split("/")[3]))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/redraw/\d+/to-target", p):
+                d = self.read_json()
+                item, err = srd.to_target(int(p.split("/")[3]), zh_text=d.get("zh_prompt"),
+                                          target=d.get("target"), provider=d.get("provider"))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/redraw/\d+/update", p):
+                d = self.read_json()
+                item, err = srd.queue_update(int(p.split("/")[3]), d)
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/redraw/\d+/remove", p):
+                self.send_json(srd.queue_remove(int(p.split("/")[3])))
+            elif re.fullmatch(r"/api/redraw/\d+/finish", p):
+                item, err = srd.queue_finish(int(p.split("/")[3]))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif p == "/api/redraw/clear-done":
+                self.send_json(srd.queue_clear_done())
+            elif re.fullmatch(r"/api/redraw/history/\d+/remove", p):
+                srd.history_remove(int(p.split("/")[4]))
+                self.send_json({"ok": True})
+            elif p == "/api/redraw/history/clear":
+                self.send_json({"ok": True, "deleted": srd.history_clear()})
+            elif p == "/api/redraw/start":
+                d = self.read_json()
+                cfg = srd.get_config()
+                # 允许前端临时覆盖配置（如这次选的工作流/denoise）
+                for k in srd.CONFIG_ALLOWED:
+                    if k in d:
+                        cfg[k] = d[k]
+                ids = d.get("ids") or []
+                items = [x for x in srd.queue_list(limit=1000)
+                         if (not ids or x["id"] in ids) and x["status"] == "ready"
+                         and x.get("new_prompt")]
+                if not items:
+                    self.send_json({"ok": False, "error": "没有已确认的重绘项；先把项转成目标模型提示词并确认"}); return
+                run_items = []
+                for x in items:
+                    run_items.append({
+                        "image_path": x["image_path"], "prompt": x["new_prompt"],
+                        "prompt_zh": x["zh_prompt"], "negative": x["new_negative"],
+                        "aspect": "", "redraw_queue_id": x["id"],
+                    })
+                run, err = RUNNER.start_redraw_run(run_items, cfg)
+                if run:
+                    for x in items:
+                        srd.queue_mark_run(x["id"], run["run"]["id"], "running")
+                self.send_json({"ok": bool(run), "error": err,
+                                "item": run, "queued": len(items)})
+            # ---------- 超分队列 ----------
+            elif p == "/api/upscale/config":
+                d = self.read_json()
+                item, err = sup.save_config(d)
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif re.fullmatch(r"/api/upscale/\d+/remove", p):
+                self.send_json(sup.queue_remove(int(p.split("/")[3])))
+            elif re.fullmatch(r"/api/upscale/\d+/finish", p):
+                item, err = sup.queue_finish(int(p.split("/")[3]))
+                self.send_json({"ok": bool(item), "error": err, "item": item})
+            elif p == "/api/upscale/clear-done":
+                self.send_json(sup.queue_clear_done())
+            elif re.fullmatch(r"/api/upscale/history/\d+/remove", p):
+                sup.history_remove(int(p.split("/")[4]))
+                self.send_json({"ok": True})
+            elif p == "/api/upscale/history/clear":
+                self.send_json({"ok": True, "deleted": sup.history_clear()})
+            elif p == "/api/upscale/start":
+                d = self.read_json()
+                cfg = sup.get_config()
+                for k in sup.CONFIG_ALLOWED:
+                    if k in d:
+                        cfg[k] = d[k]
+                ids = d.get("ids") or []
+                items = [x for x in sup.queue_list(limit=1000)
+                         if (not ids or x["id"] in ids) and x["status"] == "pending"]
+                if not items:
+                    self.send_json({"ok": False, "error": "没有待超分的项"}); return
+                run_items = [{"image_path": x["image_path"], "upscale_queue_id": x["id"]} for x in items]
+                run, err = RUNNER.start_upscale_run(run_items, cfg)
+                if run:
+                    for x in items:
+                        sup.queue_mark_run(x["id"], run["run"]["id"], "running")
+                self.send_json({"ok": bool(run), "error": err,
+                                "item": run, "queued": len(items)})
             elif re.fullmatch(r"/api/tasks/\d+/prompts/add", p):
                 d = self.read_json()
                 item, err = stk.add_prompt(int(p.split("/")[3]), d.get("prompt", ""), d.get("negative", ""),
@@ -446,7 +614,12 @@ class Handler(BaseHTTPRequestHandler):
                 wf = sw.get_workflow(wid)
                 if not wf:
                     self.send_json({"ok": False, "error": "not found"}, 404); return
-                folder = str(Path(wf["path"]).parent)
+                # 限定只能打开工作流库目录 / ComfyUI 工作流目录内的文件夹，
+                # 防止数据库行被污染后变成"打开任意目录"
+                target = Path(wf["path"]).resolve()
+                if not la.path_allowed(target, [sw.WF_DIR, sw.COMFY_WF]):
+                    self.send_json({"ok": False, "error": "forbidden"}, 403); return
+                folder = str(target.parent)
                 try:
                     os.startfile(folder)
                     self.send_json({"ok": True, "folder": folder})

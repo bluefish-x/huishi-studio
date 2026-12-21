@@ -1,33 +1,31 @@
-﻿# ---- 密钥 / 本地配置 ----
+﻿# secrets / local config
 auto_director/translate_config.json
-.session_token
-.env
 *.key
+.env
+.session_token
 
-# ---- 工作台本地数据 ----
+# runtime data / logs
+__pycache__/
+*.pyc
+auto_director/*.log
+auto_director/*.log.err
+image_manager/*.log
 auto_director/studio.sqlite
 auto_director/studio.sqlite-*
 auto_director/runs.jsonl
 auto_director/bridge/
-auto_director/workflows/
 auto_director/studio_webview_data/
-auto_director/*.log
-auto_director/*.log.*
-auto_director/__pycache__/
-auto_director/**/__pycache__/
-*.pyc
-
-# ---- 图片库本地数据 ----
+auto_director/workflows/
 image_manager/webview_data/
 image_manager/切图结果/
-image_manager/app.log
-image_manager/auto_date.log
-image_manager/*.log
-image_manager/__pycache__/
-image_manager/legacy_backup/
 
-# ---- 生成内容 / 资产 ----
-screenshots/
-*.tmp
-*.bak
+# generated outputs
+output/
+*.png
+*.jpg
+*.jpeg
+*.webp
+!auto_director/prompt_lab_fragments.json
 
+# ---- local backups ----
+.p*-backup/

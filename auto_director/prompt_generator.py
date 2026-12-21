@@ -583,25 +583,55 @@ SYSTEM_CONVERT_KREA2 = """你是“提示词转换器 + Krea2（Qwen 文本编�
 
 SYSTEM_CONVERT = {"anima": SYSTEM_CONVERT_ANIMA, "krea2": SYSTEM_CONVERT_KREA2}
 
+# en2en：输入已是英文提示词（从图片库原图提取），不需要翻译成中文，
+# 只按目标模型规范格式。英文 tag / 权重括号 / 专名必须原样保留。
+SYSTEM_CONVERT_EN_ANIMA = """You are a prompt formatter for Anima/SD (English tags). The user gives you an English image prompt plus a target model.
+Task: faithfully reformat the SAME prompt into Anima-ready English tags. Output exactly one version — no variants.
 
-def convert(text, target="anima", use_llm=True):
+Rules:
+1. Keep everything from the input: characters, works, number of people, clothing, pose, props, scene, expression, style, composition, lighting, artist/style names, weight syntax like (word:1.2) and [word]. Do NOT drop, replace or invent main settings.
+2. Do NOT translate anything into Chinese. Keep all proper names and English tags verbatim (e.g. Quasarcake, Krea 2, Lumine, Genshin Impact).
+3. Output ONE line of comma-separated English tags (no long sentences, no line breaks); start with `masterpiece, best quality, very aesthetic, ultra quality` (do not duplicate if already present).
+4. Characters as `(name, work)`; one person `1girl, solo`; multiple `Ngirls, multiple girls` (never 1girl/solo for groups).
+5. You may add a few aesthetic tags (light/color/composition/material/mood), but never stack filler like `8k, ultra detailed, intricate details`; never change the input's setting.
+6. Output JSON only: {"prompt":"one line of English tags","negative":"English negative tags (may be empty)"}; no markdown, no explanation.
+"""
+
+SYSTEM_CONVERT_EN_KREA2 = """You are a prompt formatter for Krea2 (Qwen text encoder, English natural language). The user gives you an English image prompt plus a target model.
+Task: faithfully reformat the SAME prompt into Krea2-ready English natural language. Output exactly one version — no variants.
+
+Rules:
+1. Keep everything from the input: characters, works, number of people, clothing, pose, props, scene, expression, style, composition, lighting, artist/style names, weight syntax and proper names. Do NOT drop, replace or invent main settings.
+2. Do NOT translate anything into Chinese. Keep proper names verbatim (e.g. Quasarcake, Lumine, Genshin Impact); render a style as `in the style of Quasarcake`.
+3. Output English natural language (1-3 paragraphs); never use Anima quality tags (`masterpiece / best quality / very aesthetic / ultra quality`) and never use `@artist` tags.
+4. Characters as natural language, e.g. `Lumine (Genshin Impact)`; for multiple people describe each one clearly.
+5. You may add a few aesthetic tags (light/color/composition/material/mood), but never stack filler quality words; never change the input's setting.
+6. Output JSON only: {"prompt":"English natural language","negative":"English negative text (may be empty)"}; no markdown, no explanation.
+"""
+
+SYSTEM_CONVERT_EN = {"anima": SYSTEM_CONVERT_EN_ANIMA, "krea2": SYSTEM_CONVERT_EN_KREA2}
+
+
+def convert(text, target="anima", use_llm=True, provider=None, src_lang="zh"):
     target = str(target or "anima").lower()
     if target not in TARGETS:
         return {"ok": False, "error": "未知目标：%s（可选 anima / krea2）" % target}
     text = str(text or "").strip()
     if not text:
-        return {"ok": False, "error": "先输入一段中文内容，再转换"}
-    # 中文长句里也识别已知别名（荧/火神/雷神/沙滩/海边/冰激凌/笑容…），带上锁定项
-    raw = resolve_tags(text, detect_ids_in_text(text))
-    provider, model = _meta()
+        return {"ok": False, "error": "先输入一段提示词内容，再转换"}
+    src_lang = "en" if str(src_lang or "zh").lower() in ("en", "english", "英文") else "zh"
+    # 中文输入才做别名解析（荧/火神/…）；英文原提示词直接按 tag 处理，不误判成中文别名
+    raw = resolve_tags(text, detect_ids_in_text(text) if src_lang == "zh" else None)
+    provider, model = _meta(provider)
     warnings, fallback, fallback_reason, attempts = [], False, "", 0
 
     prompt, neg_extra = None, ""
     if use_llm:
-        system = SYSTEM_CONVERT[target]
+        system = (SYSTEM_CONVERT_EN if src_lang == "en" else SYSTEM_CONVERT)[target]
         base_user = (
             "【目标模型】%s\n%s\n\n" % (TARGETS[target]["label"], TARGETS[target]["desc"])
             + _raw_for_prompt(raw, text) + "\n"
+            + ("【输入语言】英文原提示词，禁止翻译成中文，只按目标模型规范格式，原样保留英文 tag / 权重括号 / 专名。\n\n" if src_lang == "en" else "")
             + "【通用负面（negative 需包含这些）】" + GENERIC_NEGATIVE[target] + "\n\n"
             + "请只输出 JSON：{\"prompt\":\"...\",\"negative\":\"...\"}"
         )
@@ -610,7 +640,7 @@ def convert(text, target="anima", use_llm=True):
         for attempt in range(2):
             attempts += 1
             user = base_user + (("\n\n【上次输出未通过校验，请修正后重新输出】\n" + feedback) if feedback else "")
-            data, prov, err = _chat_json(system, user)
+            data, prov, err = _chat_json(system, user, provider=provider)
             if not data:
                 last_errors = ["LLM 调用失败：" + err]
                 feedback = "\n".join("- " + e for e in last_errors)
@@ -1035,6 +1065,8 @@ class Handler(BaseHTTPRequestHandler):
     def _read_json(self):
         try:
             n = int(self.headers.get("Content-Length", 0) or 0)
+            if n > 32 * 1024 * 1024:  # 请求体硬上限
+                return {}
             body = self.rfile.read(n) if n else b""
             return json.loads(body.decode("utf-8")) if body else {}
         except Exception:
@@ -1046,6 +1078,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send({"ok": False, "error": "forbidden: %s" % why}, 403)
             return
         path = self.path.split("?", 1)[0]
+        if path == "/ui.css":
+            try:
+                data = (HERE.parent / "huishi-ui.css").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/css; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception as e:
+                self.send_error(404, str(e))
+            return
         if path in ("/", "/index.html"):
             try:
                 data = la.inject_html(HTML_PATH.read_bytes())

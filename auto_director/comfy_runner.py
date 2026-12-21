@@ -10,10 +10,12 @@
 import argparse
 import copy
 import json
+import mimetypes
 import random
 import sys
 import time
 import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -231,6 +233,78 @@ def apply_resolution(pr, aspect, megapixels):
                 i["width"], i["height"] = w, h
                 changed.append({"node": nid, "field": "width/height", "value": "%dx%d" % (w, h)})
                 break
+    return changed
+
+
+def upload_image(path, subfolder=""):
+    """把本地图片上传到 ComfyUI 的 input 目录，返回可直接填给 LoadImage 的名字。
+
+    ComfyUI /upload/image 收 multipart/form-data：image(文件) + type=input + subfolder + overwrite。
+    返回 {"name":..., "subfolder":..., "type":...}；LoadImage 的 image 值 = subfolder/name（无子目录则 name）。
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise RuntimeError("上传失败：图片不存在 %s" % p)
+    max_bytes = 200 * 1024 * 1024
+    if p.stat().st_size > max_bytes:
+        raise RuntimeError("图片太大（上限 200MB）：%s" % p)
+    boundary = "----huishi%d" % uuid.uuid4().int
+    ctype = mimetypes.guess_type(str(p))[0] or "image/png"
+    # 字段名用固定名，文件名取 basename（ComfyUI 不接受路径分隔符）
+    fname = p.name
+    parts = []
+    def field(name, value):
+        parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                      % (boundary, name, value)).encode("utf-8"))
+    field("type", "input")
+    field("subfolder", str(subfolder or ""))
+    field("overwrite", "true")
+    parts.append(("--%s\r\nContent-Disposition: form-data; name=\"image\"; filename=\"%s\"\r\n"
+                  "Content-Type: %s\r\n\r\n" % (boundary, fname, ctype)).encode("utf-8"))
+    parts.append(p.read_bytes())
+    parts.append(("\r\n--%s--\r\n" % boundary).encode("utf-8"))
+    body = b"".join(parts)
+    req = urllib.request.Request(
+        BASE + "/upload/image", data=body, method="POST",
+        headers={"Content-Type": "multipart/form-data; boundary=%s" % boundary,
+                 "Accept": "application/json"})
+    with OPENER.open(req, timeout=120) as r:
+        raw = r.read().decode("utf-8", errors="replace")
+    j = json.loads(raw) if raw.strip() else {}
+    name = j.get("name") or fname
+    sub = j.get("subfolder") or ""
+    return {
+        "name": name, "subfolder": sub,
+        "value": ("%s/%s" % (sub, name)).replace("\\", "/") if sub else name,
+    }
+
+
+def apply_input_image(pr, image_value):
+    """把 I2I 工作流里的 LoadImage 节点 image 字段设成上传后的名字（ComfyUI input 目录）。"""
+    changed = []
+    for nid, node in pr.items():
+        if "loadimage" not in cls(node).lower():
+            continue
+        i = inp(node)
+        if "image" in i:
+            i["image"] = image_value
+            changed.append({"node": nid, "field": "image", "value": image_value})
+    return changed
+
+
+def apply_denoise(pr, denoise):
+    """把 I2I 采样器的 denoise 设成指定值（默认 0.5）。只改 0~1 之间的 denoise 字段。"""
+    try:
+        v = float(denoise)
+    except Exception:
+        v = 0.5
+    v = max(0.0, min(1.0, v))
+    changed = []
+    for nid, node in pr.items():
+        i = inp(node)
+        if "denoise" in i and isinstance(i["denoise"], (int, float)) and not isinstance(i["denoise"], bool):
+            i["denoise"] = v
+            changed.append({"node": nid, "field": "denoise", "value": v})
     return changed
 
 

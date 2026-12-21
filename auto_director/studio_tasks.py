@@ -102,7 +102,7 @@ def connect():
 # ---------------- 标签矩阵 ----------------
 
 MAX_MATRIX_ROWS = 20
-MAX_MATRIX_COLS = 12
+MAX_MATRIX_COLS = 32
 
 
 def clean_matrix(matrix):
@@ -443,6 +443,50 @@ def delete_task(tid, con=None):
         con.execute("DELETE FROM auto_tasks WHERE id=?", (int(tid),))
         con.commit()
         return True
+    finally:
+        if own:
+            con.close()
+
+
+def duplicate_task(tid, con=None):
+    """复制任务：配置与提示词整份带走，原任务一动不动。
+
+    新任务用新标题、清掉运行记录；状态/统计保留，这样只改比例或工作流就能
+    直接出图。一旦改了矩阵等 stale_keys，save_task 会照常清空旧提示词重建。
+    """
+    own = con is None
+    if own:
+        con = connect()
+    try:
+        src = con.execute("SELECT * FROM auto_tasks WHERE id=?", (int(tid),)).fetchone()
+        if not src:
+            return None, "任务不存在"
+        fields = dict(src)
+        fields.pop("id", None)
+        fields["title"] = (str(src["title"] or "")[:117] + " 副本")[:120]
+        fields["last_run_id"] = 0
+        ts = now()
+        fields["created_at"] = ts
+        fields["updated_at"] = ts
+        cols = ", ".join(fields.keys())
+        qs = ", ".join("?" for _ in fields)
+        con.execute("INSERT INTO auto_tasks (%s) VALUES (%s)" % (cols, qs), list(fields.values()))
+        new_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        prompts = con.execute(
+            "SELECT * FROM task_prompts WHERE task_id=? ORDER BY idx, id", (int(tid),)).fetchall()
+        if prompts:
+            cols_p = ["task_id", "idx", "combo_index", "variant_no", "combo_label", "prompt",
+                      "negative", "source", "fallback", "fallback_reason", "warnings",
+                      "created_at", "updated_at"]
+            con.executemany(
+                "INSERT INTO task_prompts (%s) VALUES (%s)" % (", ".join(cols_p),
+                                                              ", ".join("?" for _ in cols_p)),
+                [(new_id, p["idx"], p["combo_index"], p["variant_no"], p["combo_label"],
+                  p["prompt"], p["negative"], p["source"], p["fallback"], p["fallback_reason"],
+                  p["warnings"], ts, ts) for p in prompts])
+        con.commit()
+        return get_task(new_id, con), ""
     finally:
         if own:
             con.close()

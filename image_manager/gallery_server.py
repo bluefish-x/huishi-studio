@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import weakref
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,6 +38,44 @@ HTML = HERE / "gallery.html"
 INDEX_SCRIPT = HERE / "index_output.py"
 STATUSES = ["raw", "selected", "rejected", "exported", "archive"]
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+
+# 重绘队列：图片库写、工作台读，两张服务共用 index.sqlite（阶段 5）
+REDRAW_QUEUE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS redraw_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    image_id INTEGER DEFAULT 0,
+    image_path TEXT DEFAULT '',
+    image_name TEXT DEFAULT '',
+    source_prompt TEXT DEFAULT '',
+    source_negative TEXT DEFAULT '',
+    zh_prompt TEXT DEFAULT '',
+    target TEXT DEFAULT 'krea2',
+    new_prompt TEXT DEFAULT '',
+    new_negative TEXT DEFAULT '',
+    status TEXT DEFAULT 'pending',
+    run_id INTEGER DEFAULT 0,
+    note TEXT DEFAULT '',
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_redraw_queue_status ON redraw_queue(status);
+"""
+
+# 超分队列：图片库写、工作台读（与 redraw_queue 同库同 OUTPUT 根）
+UPSCALE_QUEUE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS upscale_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    image_id INTEGER DEFAULT 0,
+    image_path TEXT DEFAULT '',
+    image_name TEXT DEFAULT '',
+    status TEXT DEFAULT 'pending',
+    run_id INTEGER DEFAULT 0,
+    note TEXT DEFAULT '',
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_upscale_queue_status ON upscale_queue(status);
+"""
 
 # ---------- 切图工具（左右两半 + 原图，三张一起放进一个文件夹） ----------
 SPLIT_ROOT = HERE / "切图结果"
@@ -56,12 +95,15 @@ def db():
         # WAL：索引重建/打分写入与列表查询互不阻塞
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA busy_timeout=10000")
+        con.executescript(REDRAW_QUEUE_SCHEMA)
+        con.executescript(UPSCALE_QUEUE_SCHEMA)
     except Exception:
         pass
     return con
 
 
-# facets 结果缓存：按「行数 + 最大 id + 最新 updated_at」指纹失效
+# facets 结果缓存：按「行数 + 最大 id + 最新 updated_at」指纹失效。
+# key/value 打包成一条整体替换，避免并发下出现 key 新、value 旧的错配中间态。
 _FACETS_CACHE = {}
 
 
@@ -264,8 +306,9 @@ def make_thumb(src: Path, dst: Path):
         return False
 
 
-# 缩略图按 id 加锁：同一张图被多个请求同时命中时只生成一次
-_THUMB_LOCKS = {}
+# 缩略图按 id 加锁：同一张图被多个请求同时命中时只生成一次。
+# 用弱引用字典：锁只在 with 期间被强引用，用完即回收，避免按 id 永久累积（图片上万后内存泄漏）。
+_THUMB_LOCKS = weakref.WeakValueDictionary()
 _THUMB_LOCKS_GUARD = threading.Lock()
 
 
@@ -374,6 +417,8 @@ class Handler(BaseHTTPRequestHandler):
     def read_json(self):
         try:
             ln = int(self.headers.get("Content-Length", 0))
+            if ln > 32 * 1024 * 1024:  # 请求体硬上限
+                return {}
             body = self.rfile.read(ln) if ln else b""
             return json.loads(body.decode("utf-8")) if body else {}
         except Exception:
@@ -405,6 +450,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/" or path == "/index.html":
                 self.send_html(HTML)
+            elif path == "/ui.css":
+                self.send_file(HERE.parent / "huishi-ui.css", "text/css; charset=utf-8", cache=True)
             elif path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
@@ -441,8 +488,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             fp = con.execute("SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(MAX(updated_at),'') FROM images").fetchone()
             fingerprint = (fp[0], fp[1], fp[2])
-            if _FACETS_CACHE.get("key") == fingerprint:
-                self.send_json(_FACETS_CACHE["value"])
+            cached = _FACETS_CACHE.get("entry")
+            if cached and cached[0] == fingerprint:
+                self.send_json(cached[1])
                 return
             total = fp[0]
             # 单值字段：交给 SQL 聚合
@@ -486,8 +534,7 @@ class Handler(BaseHTTPRequestHandler):
             "folders": sorted(folders.items(), key=lambda kv: (-kv[1], kv[0])),
             "statuses": sorted([(s, statuses.get(s, 0)) for s in statuses], key=lambda kv: status_order.get(kv[0], 99)),
         }
-        _FACETS_CACHE["key"] = fingerprint
-        _FACETS_CACHE["value"] = value
+        _FACETS_CACHE["entry"] = (fingerprint, value)  # 一次性整体替换
         self.send_json(value)
 
     def api_images(self, q):
@@ -645,6 +692,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.api_split()
             elif u.path == "/api/open_split_folder":
                 self.api_open_split_folder()
+            elif u.path == "/api/redraw/add":
+                self.api_redraw_add()
+            elif u.path == "/api/upscale/add":
+                self.api_upscale_add()
             else:
                 self.send_error(404)
         except Exception as e:
@@ -687,6 +738,85 @@ class Handler(BaseHTTPRequestHandler):
         if not r:
             self.send_json({"ok": False, "error": "not found"}, 404); return
         self.send_json({"ok": True, "item": row_summary(r)})
+
+    def api_redraw_add(self):
+        """把当前图加入重绘队列（工作台重绘页会读到）。支持按 image_id 或 image_path。"""
+        data = self.read_json()
+        iid = 0
+        try:
+            iid = int(data.get("id") or 0)
+        except Exception:
+            pass
+        con = db()
+        try:
+            if iid:
+                r = con.execute("SELECT * FROM images WHERE id=?", (iid,)).fetchone()
+            else:
+                rel = str(data.get("path") or "").strip()
+                r = con.execute("SELECT * FROM images WHERE path=?", (rel,)).fetchone() if rel else None
+            if not r:
+                self.send_json({"ok": False, "error": "图片不在索引里"}, 404); return
+            src = (OUTPUT / r["path"]).resolve()
+            try:
+                src.relative_to(OUTPUT.resolve())
+            except Exception:
+                self.send_json({"ok": False, "error": "图片路径不在输出目录内"}, 403); return
+            if not src.is_file():
+                self.send_json({"ok": False, "error": "输入图文件不存在：%s" % src}); return
+            prompt = r["prompt"] or ""
+            negative = r["negative"] or ""
+            target = str(data.get("target") or "krea2").lower()
+            if target not in ("anima", "krea2"):
+                target = "krea2"
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            con.execute(
+                """INSERT INTO redraw_queue (image_id,image_path,image_name,source_prompt,source_negative,
+                                              zh_prompt,target,new_prompt,new_negative,status,note,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (r["id"], str(src), r["name"] or src.name, prompt, negative,
+                 "", target, "", "", "pending", str(data.get("note") or ""), ts, ts))
+            con.commit()
+            qid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+            self.send_json({"ok": True, "id": qid,
+                            "message": "已加入重绘队列，去工作台「重绘」页处理"})
+        finally:
+            con.close()
+
+    def api_upscale_add(self):
+        """把当前图加入超分队列（工作台「重绘 → 超分队列」会读到）。按 image_id 或 image_path。"""
+        data = self.read_json()
+        iid = 0
+        try:
+            iid = int(data.get("id") or 0)
+        except Exception:
+            pass
+        con = db()
+        try:
+            if iid:
+                r = con.execute("SELECT * FROM images WHERE id=?", (iid,)).fetchone()
+            else:
+                rel = str(data.get("path") or "").strip()
+                r = con.execute("SELECT * FROM images WHERE path=?", (rel,)).fetchone() if rel else None
+            if not r:
+                self.send_json({"ok": False, "error": "图片不在索引里"}, 404); return
+            src = (OUTPUT / r["path"]).resolve()
+            try:
+                src.relative_to(OUTPUT.resolve())
+            except Exception:
+                self.send_json({"ok": False, "error": "图片路径不在输出目录内"}, 403); return
+            if not src.is_file():
+                self.send_json({"ok": False, "error": "输入图文件不存在：%s" % src}); return
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            con.execute(
+                """INSERT INTO upscale_queue (image_id,image_path,image_name,status,note,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (r["id"], str(src), r["name"] or src.name, "pending", str(data.get("note") or ""), ts, ts))
+            con.commit()
+            qid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+            self.send_json({"ok": True, "id": qid,
+                            "message": "已加入超分队列，去工作台「重绘 → 超分队列」处理"})
+        finally:
+            con.close()
 
     def api_split_media(self, q):
         target = resolve_split_file((q.get("folder") or [""])[0], (q.get("file") or [""])[0])
@@ -752,8 +882,15 @@ class Handler(BaseHTTPRequestHandler):
         r = get_image_row(iid)
         if not r:
             self.send_json({"ok": False, "error": "not found"}, 404); return
-        ok = open_folder((OUTPUT / r["path"]).resolve().parent)
-        self.send_json({"ok": ok, "folder": str((OUTPUT / r["path"]).resolve().parent)})
+        # 与 api_media 同口径：限定路径必须落在 OUTPUT 内，防止被污染的库行打开任意目录
+        target = (OUTPUT / r["path"]).resolve()
+        try:
+            target.relative_to(OUTPUT.resolve())
+        except Exception:
+            self.send_json({"ok": False, "error": "forbidden"}, 403); return
+        folder = target.parent
+        ok = open_folder(folder)
+        self.send_json({"ok": ok, "folder": str(folder)})
 
     def api_reindex(self):
         try:

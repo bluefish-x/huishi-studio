@@ -394,8 +394,15 @@ def main():
     csv_path = idx_dir / "index.csv"
 
     t0 = time.time()
-    con = sqlite3.connect(str(db_path))
+    # 画廊服务日常以 WAL 模式写评分/标签；重建时必须设 busy_timeout，否则容易撞上
+    # "database is locked"。分批提交避免把整库扫描攒成一个大事务长时间持锁。
+    con = sqlite3.connect(str(db_path), timeout=10)
     con.row_factory = sqlite3.Row
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA busy_timeout=10000")
+    except Exception:
+        pass
     con.executescript(SCHEMA)
 
     old_rows = [dict(r) for r in con.execute("SELECT * FROM images")]
@@ -477,7 +484,9 @@ def main():
         )
         if has_meta:
             n_meta += 1
+        # 每 200 张提交一次：既给出进度，又不让大事务长时间持有写锁
         if i % 200 == 0:
+            con.commit()
             print("indexed", i, "/", len(files), flush=True)
 
     # 删除已不存在的旧行

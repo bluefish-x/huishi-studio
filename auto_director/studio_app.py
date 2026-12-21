@@ -41,7 +41,10 @@ def _port_ready(port, path):
 
 
 def start_side_servers():
-    """顺带拉起图片库（8765）和提示词生成器（8767），供工作台里的 iframe 使用。
+    """顺带拉起图片库（8775）和提示词生成器（8777），供工作台里的 iframe 使用。
+
+    这里刻意使用与独立启动不同的端口（各服务默认 8765 / 8767），
+    避免与用户单独打开的桌面窗口或浏览器版抢端口；studio.html 的 EMBED 与之配套。
 
     任一个起不来都不影响工作台本身——对应页面会显示「未启动」提示。
     """
@@ -110,6 +113,42 @@ def start_server():
     return httpd
 
 
+def _find_window(title):
+    import ctypes
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.restype = ctypes.c_void_p
+    user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    return user32.FindWindowW(None, title)
+
+
+def apply_caption_theme(theme):
+    """按主题设置 Windows 原生标题栏/边框/标题文字颜色（DWM）。"""
+    try:
+        import ctypes
+        dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmSetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+        hwnd = _find_window(TITLE)
+        if not hwnd:
+            return False
+        light = (theme == 'light')
+        # DWMWA_USE_IMMERSIVE_DARK_MODE（20 新 / 19 旧）
+        for attr in (20, 19):
+            v = ctypes.c_int(0 if light else 1)
+            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        # COLORREF = 0x00BBGGRR。浅色对齐页面 --surface-1 / --border / --text-1；深色维持原样。
+        caption, border, text = (
+            (0x00FAF7F6, 0x00EAE3DF, 0x00261B16) if light
+            else (0x000000, 0x000000, 0xFFFFFF)
+        )
+        for attr, val in ((35, caption), (34, border), (36, text)):
+            v = ctypes.c_int(val)
+            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        return True
+    except Exception:
+        return False
+
+
 def apply_window_style():
     try:
         import ctypes
@@ -132,12 +171,8 @@ def apply_window_style():
             time.sleep(0.1)
         if not hwnd:
             return
-        for attr in (20, 19):
-            v = ctypes.c_int(1)
-            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
-        for attr, val in ((35, 0x000000), (34, 0x000000), (36, 0xFFFFFF)):
-            v = ctypes.c_int(val)
-            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        # 启动初始按深色；网页就绪后会用真实主题回调 apply_caption_theme 覆盖
+        apply_caption_theme('dark')
         ico = str(HERE / "studio.ico")
         if os.path.exists(ico):
             for size, which in ((32, 1), (16, 0)):
@@ -187,6 +222,10 @@ class AppApi:
 
     def is_on_top(self):
         return self._on_top
+
+    def set_theme(self, theme):
+        """网页切换主题时回调：同步 Windows 原生窗口标题栏颜色。"""
+        return apply_caption_theme('light' if theme == 'light' else 'dark')
 
 
 def main():

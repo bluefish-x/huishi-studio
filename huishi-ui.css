@@ -1,0 +1,124 @@
+/* 绘世 · 共享语义 token（深色基准 + 浅色派生）
+   由 P1 三站 token 块抽取；三站共用同一份，改主题只需改这里。
+   各页面 <style> 中的组件样式通过 var(--token) 引用此处定义。 */
+  :root{
+    /* 表面层级 */
+    --surface-0:#0b0d12;
+    --surface-1:#0f1116;
+    --surface-2:#171a21;
+    --surface-3:#1d212a;
+    --surface-inset:#0d1016;
+    --surface-hover:#232834;
+    --surface-active:#1e2a40;
+    /* 文字层级 */
+    --text-1:#e7ebf3;
+    --text-2:#cfd6e3;
+    --text-3:#aeb8c8;
+    --text-4:#8f9bb0;
+    --text-muted:#8b95a8;
+    --text-hint:#7f8a9c;
+    --text-dim:#7c8799;
+    --text-accent:#8fc1ff;
+    --text-bright:#f2f5fa;
+    /* 边框 */
+    --border:#2a303b;
+    --border-strong:#3b4452;
+    --border-inset:#262d39;
+    --border-hover:#4a5568;
+    /* 主色 */
+    --accent:#6ea8ff;
+    --accent-hover:#3a76e0;
+    --accent-solid:#2f66c9;
+    --on-accent:#ffffff;
+    --accent-text:#eaf1ff;
+    /* 状态：文字/底色/边框成对 */
+    --ok:#55d68a; --ok-text:#7ee2a5; --ok-bg:#14251c; --ok-border:#2c5540;
+    --warn:#f2c14e; --warn-text:#f2c14e; --warn-bg:#261f12; --warn-border:#5a4a26;
+    --bad:#ff7b72; --bad-text:#ff9a92; --bad-bg:#2a1717; --bad-border:#5a3434;
+    --purple:#b392ff;
+    --star:#f2c14e;
+    --star-hover:#ffe08a;
+    --link:#8fc1ff;
+    /* 半透明 / 阴影 */
+    --header-bg:rgba(15,17,22,.95);
+    --overlay:rgba(3,5,8,.86);
+    --badge-bg:rgba(10,12,16,.78);
+    --badge-border:rgba(255,255,255,.08);
+    /* 深底徽章专用文字色：badge 背景恒为深色遮罩，两主题下都保持浅色，不随 --text-* 变深 */
+    --on-badge:#d8dfec; --on-badge-ok:#7ee2a5; --on-badge-bad:#ff9a92; --on-badge-accent:#8fc1ff; --on-badge-warn:#f2c14e;
+    --focus-ring:rgba(110,168,255,.12);
+    --shadow-lg:0 8px 30px rgba(0,0,0,.45);
+    --shadow-img:0 20px 60px rgba(0,0,0,.55);
+    /* 兼容别名：历史 var(--bg/--panel/...) 指向新 token，浅色自动跟随 */
+    --bg:var(--surface-1); --panel:var(--surface-2); --panel2:var(--surface-3);
+    --line:var(--border); --text:var(--text-1); --muted:var(--text-muted);
+    --good:var(--ok);
+  }
+  :root[data-theme="light"]{
+    color-scheme:light;
+    --surface-0:#e6eaf1;
+    --surface-1:#f6f7fa;
+    --surface-2:#ffffff;
+    --surface-3:#eef1f6;
+    --surface-inset:#f6f7fa;
+    --surface-hover:#e6eaf1;
+    --surface-active:#dbe9ff;
+    --text-1:#161b26;
+    --text-2:#39424f;
+    --text-3:#525c6d;
+    --text-4:#677186;
+    --text-muted:#6b7589;
+    --text-hint:#6d778b;
+    --text-dim:#6d778b;
+    --text-accent:#2456b0;
+    --text-bright:#0f1420;
+    --border:#dfe3ea;
+    --border-strong:#c3cad6;
+    --border-inset:#e6eaf1;
+    --border-hover:#b6bfcd;
+    --accent:#2f66c9;
+    --accent-hover:#2456b0;
+    --accent-solid:#2f66c9;
+    --on-accent:#ffffff;
+    --accent-text:#2456b0;
+    --ok:#17703f; --ok-text:#17703f; --ok-bg:#e7f6ee; --ok-border:#a8dcc0;
+    --warn:#8a5a00; --warn-text:#8a5a00; --warn-bg:#fdf3dc; --warn-border:#e0c98a;
+    --bad:#c0352b; --bad-text:#c0352b; --bad-bg:#fdeceb; --bad-border:#efb5b0;
+    --purple:#6d4bb5;
+    --star:#a86b00;
+    --star-hover:#8a5a00;
+    --link:#2456b0;
+    --header-bg:rgba(255,255,255,.92);
+    --overlay:rgba(16,24,40,.38);
+    --badge-bg:rgba(16,24,40,.86);
+    --badge-border:rgba(255,255,255,.18);
+    --focus-ring:rgba(47,102,201,.16);
+    --shadow-lg:0 8px 30px rgba(16,24,40,.12);
+    --shadow-img:0 20px 60px rgba(16,24,40,.18);
+  }
+  :root:not([data-theme="light"]){color-scheme:dark}
+
+  /* 字号 7 级 + 圆角 3 级：统一各页散落的半像素与近似值 */
+  :root{
+    --fs-1:11px;   /* 微型标签：徽章 / 角标 / 状态 */
+    --fs-2:12px;   /* 弱化文字 / 小按钮 */
+    --fs-3:13px;   /* 正文小号 / 输入框 */
+    --fs-4:14px;   /* 正文 / 导航 */
+    --fs-5:16px;   /* 小标题 */
+    --fs-6:20px;   /* 标题 */
+    --fs-display:26px; /* 统计数字 */
+    --radius-sm:6px;
+    --radius-md:10px;
+    --radius-pill:999px;
+  }
+
+  /* 骨架屏：列表加载占位，减少白屏跳动 */
+  .skeleton{position:relative;overflow:hidden;background:var(--surface-3);border:1px solid var(--border);border-radius:10px}
+  .skeleton::after{content:"";position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,var(--surface-hover),transparent);animation:sk-shimmer 1.4s infinite}
+  .skeleton.card{aspect-ratio:3/4}
+  .skeleton.line{height:12px;margin:8px 0;border-radius:6px}
+  @keyframes sk-shimmer{100%{transform:translateX(100%)}}
+  @media (prefers-reduced-motion:reduce){
+    .skeleton::after{animation:none}
+    *,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}
+  }

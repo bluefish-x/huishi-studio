@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "translate_config.json"
 OLLAMA_EXE = r"C:\Users\LHY\AppData\Local\Programs\Ollama\ollama.exe"
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-PROMPT_VER = "v4"
+PROMPT_VER = "v5"
 
 PROVIDERS = {
     "deepseek": {"label": "DeepSeek API", "base_url": "https://api.deepseek.com", "model": "deepseek-chat"},
@@ -96,7 +96,13 @@ def _valid_base_url(u):
 def save_config(patch):
     cfg = load_config()
     for k, v in (patch or {}).items():
-        if k in ("provider", "fallback_ollama"):
+        if k == "fallback_ollama":
+            # 收敛为真正的布尔，避免字符串 "false" 被当成 True
+            if isinstance(v, str):
+                cfg[k] = v.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                cfg[k] = bool(v)
+        elif k == "provider":
             cfg[k] = v
         elif k in tuple(PROVIDERS) and isinstance(v, dict):
             cur = cfg.get(k, {})
@@ -135,21 +141,37 @@ def public_config():
 # ---------------- 翻译提示词 ----------------
 
 def _sys_prompt(direction, glossary=""):
+    """翻译系统提示词。两个方向各司其职，都要求「只输出译文、不增不减、保留专名」。
+
+    zh2en：中文 → 单行英文 tags（逗号分隔），供 Anima / Krea2 提示词拼接。
+    en2zh：英文 → 简洁中文，仅供界面阅读与人工编辑，不用于出图。
+    """
     if direction == "zh2en":
-        s = ("You are a professional translator for anime illustration image prompts (model: Krea 2). "
-             "Translate the user's Chinese into ONE natural English comma-separated prompt. "
-             "Output ONLY the English prompt; no explanation, no labels, no markdown, no quotes. "
-             "Do NOT add any character, artist, style, object or effect that is not present in the source. "
-             "Do NOT translate names written in Latin letters; keep them exactly as they are. "
-             "Keep artist/style terms (Quasarcake, AURORAL, Krea 2, zidiusArt, kieed) unchanged if they appear.")
+        s = (
+            "You translate Chinese anime-illustration prompts into English. Rules:\n"
+            "1. Output ONE line of comma-separated English tags only. No sentences, no numbering, "
+            "no explanation, no labels, no markdown, no surrounding quotes.\n"
+            "2. Translate every Chinese term into its standard English tag "
+            "(e.g. 银发=silver hair, 雪夜=snowy night, 电影感=cinematic lighting). "
+            "Leave NO Chinese characters in the output.\n"
+            "3. Never add or remove content: no extra characters, artists, styles, objects or effects. "
+            "Keep every weight/brace notation exactly as written, e.g. (word:1.2), [word].\n"
+            "4. Keep anything already in Latin letters EXACTLY as-is — do not translate or "
+            "respell names, artist tags or style terms (e.g. Quasarcake, AURORAL, Krea 2, zidiusArt, kieed, "
+            "Genshin Impact)."
+        )
         if glossary:
-            s += " Names that may appear and must be kept exactly: " + glossary + "."
+            s += "\n5. Names that must be kept exactly (do not translate): " + glossary + "."
         return s
-    return ("You are a professional translator for anime illustration image prompts. "
-            "Translate the user's English into concise natural Chinese for UI reading. "
-            "Output ONLY the Chinese translation; no explanation, no labels, no markdown. "
-            "Keep proper names that appear (e.g. Anastasia, Quasarcake, AURORAL, Krea 2) in English as-is; "
-            "do not translate or add names that are not present.")
+    return (
+        "You translate English anime-illustration prompts into concise, natural Chinese for UI display. Rules:\n"
+        "1. Output ONLY the Chinese translation. No explanation, no labels, no markdown, no quotes.\n"
+        "2. Keep proper names and artist/style tags in English as-is "
+        "(e.g. Anastasia, Lumine, Quasarcake, AURORAL, Krea 2, Genshin Impact). "
+        "Do not translate them and do not invent names that are not present.\n"
+        "3. Preserve weight/brace notation exactly, e.g. (word:1.2), [word], and keep numbers unchanged.\n"
+        "4. Never add or remove information; keep the original order and meaning."
+    )
 
 
 def _clean(s):

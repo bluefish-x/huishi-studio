@@ -77,8 +77,43 @@ def start_server():
     return httpd
 
 
+def _find_window(title="绘世图片库"):
+    import ctypes
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.restype = ctypes.c_void_p
+    user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    return user32.FindWindowW(None, title)
+
+
+def apply_caption_theme(theme):
+    """按主题设置 Windows 原生标题栏/边框/标题文字颜色（DWM）。"""
+    try:
+        import ctypes
+        dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmSetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+        hwnd = _find_window()
+        if not hwnd:
+            return False
+        light = (theme == 'light')
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE
+            v = ctypes.c_int(0 if light else 1)
+            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        # COLORREF = 0x00BBGGRR；浅色对齐页面 --surface-1 / --border / --text-1
+        caption, border, text = (
+            (0x00FAF7F6, 0x00EAE3DF, 0x00261B16) if light
+            else (0x000000, 0x000000, 0xFFFFFF)
+        )
+        for attr, val in ((35, caption), (34, border), (36, text)):
+            v = ctypes.c_int(val)
+            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        return True
+    except Exception:
+        return False
+
+
 def apply_window_style():
-    """把 Windows 标题栏改成黑色（Win11 自定义标题栏颜色 + 深色模式），并设置相册图标。"""
+    """设置 Windows 标题栏颜色（随主题）并设置相册图标。"""
     try:
         import ctypes
         user32 = ctypes.windll.user32
@@ -102,14 +137,8 @@ def apply_window_style():
         if not hwnd:
             return
 
-        # 深色标题栏（兼容旧版属性号）
-        for attr in (20, 19):
-            v = ctypes.c_int(1)
-            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
-        # Win11：标题栏/边框黑色，文字白色（COLORREF = 0x00BBGGRR）
-        for attr, val in ((35, 0x000000), (34, 0x000000), (36, 0xFFFFFF)):
-            v = ctypes.c_int(val)
-            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        # 初始按深色；页面就绪后会用真实主题回调 apply_caption_theme 覆盖
+        apply_caption_theme('dark')
 
         # 窗口 / 任务栏图标：经典“相册”（山 + 太阳）
         ico = str(HERE / "gallery.ico")
@@ -193,6 +222,10 @@ class AppApi:
 
     def is_on_top(self):
         return self._on_top
+
+    def set_theme(self, theme):
+        """网页切换主题时回调：同步 Windows 原生窗口标题栏颜色。"""
+        return apply_caption_theme('light' if theme == 'light' else 'dark')
 
 
 def main():

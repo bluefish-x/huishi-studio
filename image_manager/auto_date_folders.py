@@ -29,6 +29,7 @@ MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 STABLE_SECONDS = 1.5
 REINDEX_DELAY = 5.0
+POLL_INTERVAL = 2.0  # 每秒 rglob 整棵 output 树偏重；放宽到 2 秒，仍 > STABLE_SECONDS
 
 
 def log(msg):
@@ -51,7 +52,8 @@ def acquire_mutex():
             return None
         return h
     except Exception:
-        return ""
+        # 异常必须返回 None：main() 只判断 is None，返回 "" 会让单实例保护失效
+        return None
 
 
 def is_organized(parts):
@@ -293,7 +295,7 @@ def main():
             if dirty and (now - last_move) >= REINDEX_DELAY and not pending:
                 dirty = False
                 run_reindex()
-            time.sleep(1.0)
+            time.sleep(POLL_INTERVAL)
         except KeyboardInterrupt:
             break
         except Exception as e:
