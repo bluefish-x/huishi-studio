@@ -1,4 +1,4 @@
-# 绘世 Studio · 说明入口
+# HuiShi-ComfyUI-Studio · 说明入口
 
 完整说明已整合到根目录 [`README.md`](README.md)；给 AI 的拉取/配置提示词见 [`AI_SETUP_PROMPT.md`](AI_SETUP_PROMPT.md)。
 

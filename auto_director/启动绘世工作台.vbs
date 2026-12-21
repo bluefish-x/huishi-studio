@@ -1,5 +1,5 @@
-' ============================================================
-' Huishi Studio launcher
+﻿' ============================================================
+' HuiShi-ComfyUI-Studio launcher
 ' Double-click to start. If already running, just focus the
 ' existing window (no duplicate process / port conflict).
 ' ASCII-only source: Chinese window title built via ChrW.
@@ -36,3 +36,4 @@ End If
 
 ' Not running: launch with no console window
 sh.Run """" & py & """ -E -s """ & app & """", 1, False
+

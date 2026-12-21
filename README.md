@@ -1,4 +1,4 @@
-# 绘世 Studio（Huishi Studio）
+# HuiShi-ComfyUI-Studio
 
 本地 AI 出图创作工具套件：**出图工作台 + 图片库 + 提示词生成器**。  
 面向 Windows / Python / pywebview，围绕 **ComfyUI + Anima / Krea2** 工作流使用。
@@ -10,7 +10,7 @@
 > 先注意：`D:\AI\`、`C:\Users\`、`D:\Programs\` 等只是**作者本机路径示例**，不是项目要求的目录结构；换一台电脑可能根本不存在，**不要照抄或创建这些目录**。先找本机真实路径，找不到就问用户。
 
 ```text
-请帮我拉取并配置公开仓库 https://github.com/bluefish-x/huishi-studio 到 {目标目录}，并自动完成本机配置。
+请帮我拉取并配置公开仓库 https://github.com/bluefish-x/HuiShi-ComfyUI-Studio 到 {目标目录}，并自动完成本机配置。
 
 1. 先检查目标目录；为空则 git clone，非空则 git status，不要覆盖已有改动。阅读 README.md、AI_SETUP_PROMPT.md、DEPENDENCIES.md，安装 requirements.txt 依赖。
 2. 先做依赖盘点（不要先改代码）：检查本机 Python 版本与路径、pywebview / Pillow 是否安装、WebView2、ComfyUI 是否可达、真实的 ComfyUI output 与 workflows 目录、端口占用；Key 只看存在与否，不要读取/打印。输出「已满足 / 缺失 / 可选」表。D:\AI\、C:\Users\、D:\Programs\ 只是作者示例路径，不是必需目录，不要假设它们存在，也不要创建。
@@ -91,8 +91,8 @@
 ## 快速开始（PowerShell）
 
 ```powershell
-git clone https://github.com/bluefish-x/huishi-studio.git
-cd huishi-studio
+git clone https://github.com/bluefish-x/HuiShi-ComfyUI-Studio.git
+cd HuiShi-ComfyUI-Studio
 pip install -r requirements.txt
 
 # 1) 配置 LLM key（不要提交 translate_config.json）
@@ -188,7 +188,7 @@ python image_manager\gallery_server.py --open  # 浏览器版
 ## 目录结构
 
 ```text
-huishi-studio/
+HuiShi-ComfyUI-Studio/
 ├─ auto_director/
 │  ├─ studio_app.py            # 工作台桌面入口
 │  ├─ studio_server.py         # 工作台 HTTP API（8766）

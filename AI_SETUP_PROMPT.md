@@ -6,13 +6,13 @@
 > 重要：`D:\AI\`、`C:\Users\LHY\`、`D:\Programs\` 是作者本机路径示例，**不是项目依赖或必需目录**；另一台电脑可能没有，AI 不应假设存在，也不应创建它们。完整依赖矩阵见 [`DEPENDENCIES.md`](DEPENDENCIES.md)。
 
 ```text
-你是一名 Windows 本地 Python 应用部署助手。请帮我拉取并配置 Huishi Studio（绘世 Studio）。
+你是一名 Windows 本地 Python 应用部署助手。请帮我拉取并配置 HuiShi-ComfyUI-Studio（绘世 Studio）。
 
 【仓库】
-https://github.com/bluefish-x/huishi-studio
+https://github.com/bluefish-x/HuiShi-ComfyUI-Studio
 
 【目标目录】
-{REPO_DIR}（例如 D:\Projects\huishi-studio）
+{REPO_DIR}（例如 D:\Projects\HuiShi-ComfyUI-Studio）
 
 【我的环境（以下只是示例格式，不是要求；不知道的保留占位符，先检查再问我）】
 - Python 可执行文件：{PYTHON}（示例：本机 Python 3.12/3.13 的 python.exe，不是固定目录）
@@ -57,14 +57,14 @@ https://github.com/bluefish-x/huishi-studio
 ## 给 AI 的简短版（只想先拉取并跑起来）
 
 ```text
-请克隆 https://github.com/bluefish-x/huishi-studio 到 {REPO_DIR}，先读 README.md、DEPENDENCIES.md，盘点本机 Python/pywebview/Pillow/WebView2/ComfyUI/真实 output 与 workflows 目录/端口/Key 是否存在（只判断，不打印 Key）。注意 D:\AI\、C:\Users\、D:\Programs\ 只是作者示例路径，不要假设存在也不要创建。然后按我的真实路径修改 comfy_runner.py、studio_workflows.py、studio_translate.py、gallery_server.py、index_output.py、auto_date_folders.py 和 .vbs 启动脚本；复制 translate_config.example.json 为 translate_config.json，但不要读取或写入我的 Key（我自己填或设 DEEPSEEK_API_KEY）；安装 requirements.txt，先确认 `python auto_director/prompt_generator.py --serve --port 8767` 可访问 /api/config，再检查工作台 8766 和图片库 8765 能启动。缺少 ComfyUI/模型/Key 时说明影响，不要自动下载/出图。不要提交/打印 Key、.session_token、数据库和运行数据。完成后给我依赖盘点、改动清单、启动命令和还缺什么。
+请克隆 https://github.com/bluefish-x/HuiShi-ComfyUI-Studio 到 {REPO_DIR}，先读 README.md、DEPENDENCIES.md，盘点本机 Python/pywebview/Pillow/WebView2/ComfyUI/真实 output 与 workflows 目录/端口/Key 是否存在（只判断，不打印 Key）。注意 D:\AI\、C:\Users\、D:\Programs\ 只是作者示例路径，不要假设存在也不要创建。然后按我的真实路径修改 comfy_runner.py、studio_workflows.py、studio_translate.py、gallery_server.py、index_output.py、auto_date_folders.py 和 .vbs 启动脚本；复制 translate_config.example.json 为 translate_config.json，但不要读取或写入我的 Key（我自己填或设 DEEPSEEK_API_KEY）；安装 requirements.txt，先确认 `python auto_director/prompt_generator.py --serve --port 8767` 可访问 /api/config，再检查工作台 8766 和图片库 8765 能启动。缺少 ComfyUI/模型/Key 时说明影响，不要自动下载/出图。不要提交/打印 Key、.session_token、数据库和运行数据。完成后给我依赖盘点、改动清单、启动命令和还缺什么。
 ```
 
 ## 手动命令（PowerShell 参考）
 
 ```powershell
-git clone https://github.com/bluefish-x/huishi-studio.git
-cd huishi-studio
+git clone https://github.com/bluefish-x/HuiShi-ComfyUI-Studio.git
+cd HuiShi-ComfyUI-Studio
 python -m pip install -r requirements.txt
 
 Copy-Item auto_director\translate_config.example.json auto_director\translate_config.json
