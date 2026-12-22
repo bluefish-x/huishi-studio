@@ -379,6 +379,47 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+# 自动化任务出图时，组合标签（保留键名，如「角色=…；场景=…；画风=…」）存在
+# studio.sqlite 的 run_jobs.note 里，末尾可能带「 · 16:9」比例后缀。重建索引时
+# 按 sha256 把这些标签回填到图片库 tags 字段——用 sha 做键，归档移动文件也不丢。
+STUDIO_DB = Path(__file__).resolve().parent.parent / "auto_director" / "studio.sqlite"
+
+
+def note_to_tags(note):
+    """把 run_jobs.note 的组合标签规范成图片库 tags 字符串（保留键名，去比例后缀）。"""
+    s = (note or "").strip()
+    if not s:
+        return ""
+    # 去掉「 · 16:9」这类比例后缀（参数生成时拼在 note 末尾）
+    s = re.sub(r"\s*·\s*\d+\s*:\s*\d+\s*$", "", s).strip()
+    # 组合标签形如「角色=…；场景=…」；没有「=」的（如导演桥改写说明）不当作标签
+    if "=" not in s:
+        return ""
+    return s
+
+
+def load_auto_tags():
+    """从 studio.sqlite 读 sha256 -> 组合标签 的映射。读不到返回空字典。"""
+    mapping = {}
+    try:
+        if not STUDIO_DB.exists():
+            return mapping
+        con = sqlite3.connect(str(STUDIO_DB), timeout=3)
+        try:
+            for sha, note in con.execute(
+                "SELECT output_sha256, note FROM run_jobs "
+                "WHERE status='success' AND output_sha256<>'' AND note<>''"
+            ):
+                tags = note_to_tags(note)
+                if sha and tags:
+                    mapping.setdefault(sha, tags)
+        finally:
+            con.close()
+    except Exception:
+        pass
+    return mapping
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--output", default=str(DEFAULT_OUTPUT))
@@ -411,6 +452,9 @@ def main():
     for r in old_rows:
         if r.get("sha256"):
             old_by_sha.setdefault(r["sha256"], r)
+
+    auto_tags = load_auto_tags()
+    n_auto_tags = 0
 
     # 只扫描 output 下的真实图片；跳过 索引/（数据库、CSV、缩略图缓存都在里面）
     files = []
@@ -455,6 +499,11 @@ def main():
         else:
             manual = {k: (0 if k == "rating" else "") for k in MANUAL_FIELDS}
             manual["status"] = default_status(folder)
+
+        # 自动化出图的组合标签回填：只在 tags 为空时按 sha 填入，绝不覆盖手工标签
+        if not (manual.get("tags") or "").strip() and sha and sha in auto_tags:
+            manual["tags"] = auto_tags[sha]
+            n_auto_tags += 1
 
         loras_json = json.dumps(info["loras"], ensure_ascii=False)
         lora_names = "|" + "|".join(l["name"] for l in info["loras"]) + "|" if info["loras"] else ""
@@ -509,7 +558,7 @@ def main():
 
     total = con.execute("SELECT COUNT(*) FROM images").fetchone()[0]
     con.close()
-    print("DONE files=%d with_meta=%d db_rows=%d elapsed=%.1fs" % (len(files), n_meta, total, time.time() - t0))
+    print("DONE files=%d with_meta=%d db_rows=%d auto_tags=%d elapsed=%.1fs" % (len(files), n_meta, total, n_auto_tags, time.time() - t0))
     print("db:", db_path)
     print("csv:", csv_path)
 

@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS auto_tasks (
     combo_mode TEXT DEFAULT 'cartesian',
     n_combos INTEGER DEFAULT 8,
     variant_count INTEGER DEFAULT 1,
+    cross_diverse INTEGER DEFAULT 1,
     images_per_prompt INTEGER DEFAULT 1,
     aspect TEXT DEFAULT '9:16',
     megapixels REAL DEFAULT 1.0,
@@ -86,10 +87,12 @@ def now():
 
 
 def _migrate(con):
-    """旧库升级：补 matrix_json 列（已有则跳过）。"""
+    """旧库升级：补 matrix_json / cross_diverse 列（已有则跳过）。"""
     have = {r[1] for r in con.execute("PRAGMA table_info(auto_tasks)")}
     if "matrix_json" not in have:
         con.execute("ALTER TABLE auto_tasks ADD COLUMN matrix_json TEXT DEFAULT ''")
+    if "cross_diverse" not in have:
+        con.execute("ALTER TABLE auto_tasks ADD COLUMN cross_diverse INTEGER DEFAULT 1")
     con.commit()
 
 
@@ -197,6 +200,16 @@ def _int(v, default=0, lo=0, hi=10 ** 9):
         return default
 
 
+def _as_bool(v, default=True):
+    if v is None or v == "":
+        return default
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
 def _normalize(data):
     """把前端传来的表单收敛成合法字段。"""
     d = dict(data or {})
@@ -216,6 +229,7 @@ def _normalize(data):
         "combo_mode": str(d.get("combo_mode", "cartesian") or "cartesian").lower(),
         "n_combos": _int(d.get("n_combos"), 8, 1, MAX_COMBOS),
         "variant_count": _int(d.get("variant_count"), 1, 1, MAX_VARIANTS),
+        "cross_diverse": 1 if _as_bool(d.get("cross_diverse"), True) else 0,
         "images_per_prompt": _int(d.get("images_per_prompt"), 1, 1, MAX_IMAGES_PER_PROMPT),
         "aspect": ",".join(_split_aspects(d.get("aspect"))),
         "megapixels": 0.0,
@@ -413,7 +427,7 @@ def save_task(data, con=None):
                 return None, "任务不存在"
             # 标签 / 目标模型 / 组合方式 / 变体数变了，旧的提示词就对不上了：清掉并回到待生成
             stale_keys = ("groups_text", "matrix_json", "fixed_tags", "target", "combo_mode",
-                          "n_combos", "variant_count")
+                          "n_combos", "variant_count", "cross_diverse")
             if any(str(old[k] or "") != str(fields[k] or "") for k in stale_keys):
                 con.execute("DELETE FROM task_prompts WHERE task_id=?", (int(tid),))
                 fields["status"] = "draft"
@@ -529,7 +543,8 @@ def generate_prompts(tid, use_llm=True, con=None, provider=None):
         res = pg.batch(fixed_tags=t["fixed_tags"], target=t["target"],
                        mode=t["combo_mode"], n=int(t["n_combos"] or 8), use_llm=bool(use_llm),
                        matrix=_matrix_of(dict(t)) or None,
-                       variants=int(t["variant_count"] or 1), provider=provider)
+                       variants=int(t["variant_count"] or 1), provider=provider,
+                       cross_diverse=bool(_as_bool(t["cross_diverse"], True) if "cross_diverse" in t.keys() else True))
         if not res.get("ok"):
             con.execute("UPDATE auto_tasks SET status='failed', error=?, updated_at=? WHERE id=?",
                         ((res.get("error") or "生成失败")[:800], now(), int(tid)))

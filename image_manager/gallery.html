@@ -56,6 +56,8 @@
   .fgroup label{display:block;font-size:var(--fs-2);color:var(--muted);margin-bottom:4px}
   .fgroup select{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:var(--radius-md);padding:6px 8px;font-size:var(--fs-3);}
   .fgroup select:focus{border-color:var(--accent-hover)}
+  .rateFilter{display:flex;gap:var(--rate-filter-gap)}
+  .rateFilter select{flex:1;min-width:0}
   .activeFilters{margin-bottom:12px}
   .activeFilters:empty{display:none}
   .activeFilters .afTitle{font-size:var(--fs-1);color:var(--muted);margin-bottom:5px}
@@ -83,7 +85,7 @@
   .cbody{padding:8px 9px 9px;display:flex;flex-direction:column;gap:4px;flex:1}
   .cname{font-size:var(--fs-2);font-weight:600;color:var(--text-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .cmeta{display:flex;justify-content:space-between;gap:6px;font-size:var(--fs-2);color:var(--muted);min-height:17px}
-  .stars{color:var(--warn-text);letter-spacing:1px;white-space:nowrap}
+  .stars{color:var(--star);letter-spacing:1px;white-space:nowrap}
   .cproj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
   .cbtns{display:flex;gap:6px;margin-top:2px}
   .cbtns .mini{flex:1}
@@ -92,11 +94,23 @@
   .modal{position:fixed;inset:0;z-index:100;background:var(--overlay);display:flex;align-items:center;justify-content:center;padding:18px}
   .modalBox{background:var(--surface-1);border:1px solid var(--border-inset);border-radius:var(--radius-md);width:min(1320px,98vw);height:min(900px,94vh);display:flex;overflow:hidden;position:relative}
   .mClose{position:absolute;right:12px;top:10px;z-index:5;background:var(--surface-inset);border:1px solid var(--line);color:var(--text-2);border-radius:var(--radius-md);width:32px;height:32px;cursor:pointer;font-size:var(--fs-4)}
-  :root{--m-left-flex:1.5;--m-right-flex:.7;--m-rate-gap:14px;--m-rate-pad:6px 14px 8px;--m-immersive-pad:20px}
+  :root{--m-left-flex:1.5;--m-right-flex:.7;--m-rate-gap:14px;--rate-filter-gap:6px;--m-rate-pad:6px 14px 8px;--m-immersive-pad:20px;--m-badge-right:14px;--m-badge-top:14px;--m-badge-left:14px;--m-rate-label-gap:2px;--m-fav-size:34px;--m-fav-icon:22px;--m-float-star-fs:30px;--m-float-star-bottom:22px;--m-float-star-opacity:.55;--m-float-star-hover-opacity:1;--kb-gap:8px;--kb-key-min:104px;--kb-group-gap:16px;--fav:var(--bad)}
   .mLeft{flex:var(--m-left-flex);min-width:0;background:var(--surface-0);display:flex;flex-direction:column}
-  .mImgWrap{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:14px}
-  .mImgWrap img{max-width:100%;max-height:100%;object-fit:contain;border-radius:var(--radius-sm)}
+  .mImgWrap{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:14px;position:relative;overflow:hidden}
+  .mImgWrap img{max-width:100%;max-height:100%;object-fit:contain;border-radius:var(--radius-sm);transform-origin:center center;will-change:transform}
+  .mImgWrap.zoomed img{cursor:grab}
+  .mImgWrap.dragging img{cursor:grabbing}
+  .mZoomBadge{position:absolute;right:var(--m-badge-right);top:var(--m-badge-top);background:var(--badge-bg);border:1px solid var(--badge-border);color:var(--on-badge);padding:2px 7px;border-radius:var(--radius-sm);font-size:var(--fs-2);display:none;pointer-events:none;backdrop-filter:blur(3px)}
+  .mImgWrap.zoomed .mZoomBadge{display:block}
+  .mFavBadge{position:absolute;left:var(--m-badge-left);top:var(--m-badge-top);width:var(--m-fav-size);height:var(--m-fav-size);display:flex;align-items:center;justify-content:center;background:var(--badge-bg);border:1px solid var(--badge-border);border-radius:var(--radius-md);color:var(--on-badge);cursor:pointer;backdrop-filter:blur(3px);transition:transform .12s,color .12s}
+  .mFavBadge:hover{transform:scale(1.1)}
+  .mFavBadge svg{width:var(--m-fav-icon);height:var(--m-fav-icon);display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
+  .mFavBadge.on{color:var(--fav)}
+  .mFavBadge.on svg{fill:currentColor}
   .mRateBar{display:flex;align-items:center;justify-content:center;gap:var(--m-rate-gap);padding:var(--m-rate-pad)}
+  .rateStack{display:flex;flex-direction:column;align-items:center;gap:var(--m-rate-label-gap)}
+  .rateLabel{font-size:var(--fs-2);color:var(--muted);min-height:1.2em;line-height:1.2}
+  .rateLabel.on{color:var(--star)}
   .mRateBar .stars.edit{letter-spacing:var(--m-rate-gap)}
   .mNav{display:flex;align-items:center;gap:10px;padding:8px 14px 12px;justify-content:center;flex-wrap:wrap}
   .autoNext{display:flex;align-items:center;gap:5px;font-size:var(--fs-2);color:var(--text-2);cursor:pointer;user-select:none}
@@ -105,9 +119,13 @@
   .modal.immersive{padding:0}
   .modal.immersive .modalBox{width:100%;height:100%;border-radius:0}
   .modal.immersive .mRight{display:none}
-  .modal.immersive .mLeft{flex:1}
+  .modal.immersive .mLeft{flex:1;position:relative}
   .modal.immersive .mImgWrap{padding:var(--m-immersive-pad)}
-  .modal.immersive .mNav{padding-bottom:var(--m-immersive-pad)}
+  .modal.immersive .mNav{display:none}
+  .modal.immersive .mRateBar{position:absolute;left:0;right:0;bottom:var(--m-float-star-bottom);z-index:4;opacity:var(--m-float-star-opacity);transition:opacity .15s}
+  .modal.immersive .mRateBar:hover{opacity:var(--m-float-star-hover-opacity)}
+  .modal.immersive .rateLabel{display:none}
+  .modal.immersive .mRateBar .stars.edit{font-size:var(--m-float-star-fs);letter-spacing:var(--m-rate-gap)}
   .mRight{flex:var(--m-right-flex);min-width:320px;overflow:auto;padding:18px 18px 24px;border-left:1px solid var(--line)}
   .mRight h2{font-size:var(--fs-4);margin:0 34px 8px 0;word-break:break-all;font-weight:600}
   .badges{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
@@ -130,12 +148,22 @@
   .stars.edit{font-size:var(--fs-display);letter-spacing:5px;cursor:pointer;user-select:none;line-height:1.15}
   .stars.edit span{color:var(--text-dim);display:inline-block;transition:color .12s,transform .12s}
   .stars.edit span:hover{transform:scale(1.18);color:var(--star-hover)}
-  .stars.edit span.on{color:var(--warn-text)}
+  .stars.edit span.on{color:var(--star)}
   .stars.edit span.hv{color:var(--star-hover)}
   .stars.edit span.on:hover,.stars.edit span.hv:hover{color:var(--star-hover)}
   .eactions{display:flex;align-items:center;gap:10px;margin-top:8px}
   .mActions{display:flex;gap:8px;margin-top:6px}
   .splitBox{background:var(--surface-1);border:1px solid var(--border-inset);border-radius:var(--radius-md);width:min(900px,96vw);max-height:92vh;overflow:auto;padding:20px 22px 18px;position:relative;box-shadow:0 18px 60px var(--shadow-lg)}
+  /* 快捷键配置弹窗 */
+  .kbGroup{margin-bottom:var(--kb-group-gap)}
+  .kbGroup h3{font-size:var(--fs-3);color:var(--text-1);margin:0 0 var(--kb-gap)}
+  .kbGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:var(--kb-gap)}
+  .kbItem{display:flex;align-items:center;gap:var(--kb-gap);background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-md);padding:6px 10px}
+  .kbItem .kbInfo{flex:1;min-width:0}
+  .kbItem .kbName{font-size:var(--fs-2);color:var(--text-1)}
+  .kbItem .kbDesc{font-size:var(--fs-1);color:var(--muted)}
+  .kbKey{min-width:var(--kb-key-min);font-family:Consolas,monospace;font-size:var(--fs-2)}
+  .kbKey.recording{border-color:var(--accent);color:var(--accent-text);background:var(--surface-active)}
   .splitBox h2{font-size:var(--fs-5);margin:0 34px 8px 0}
   .splitBox .lead{color:var(--text-3);font-size:var(--fs-2);line-height:1.9;margin-bottom:12px}
   .splitBox .lead b{color:var(--text-1)}
@@ -197,6 +225,7 @@
   <input id="search" class="search" placeholder="搜索 文件名 / 提示词 / 标签 / 备注 / 底模… （按 / 聚焦）">
   <span class="spacer"></span>
   <button id="btnPin" class="btn ghost" style="display:none" title="切换窗口置顶（默认关闭）">置顶</button>
+  <button id="btnKeys" class="btn ghost" title="自定义快捷键（工作台与图片库共用配置）"><svg class="ico" aria-hidden="true"><use href="#i-gear"/></svg> 快捷键</button>
   <button id="btnSplit" class="btn" title="上传一张图，从中间无损切成左右两半，并把左半/右半/原图放进一个文件夹"><svg class="ico" aria-hidden="true"><use href="#i-split"/></svg> 切图</button>
   <button id="btnBrowse" class="btn"><svg class="ico" aria-hidden="true"><use href="#i-play"/></svg> 连续浏览</button>
   <button id="btnReindex" class="btn ghost">重新扫描新图</button>
@@ -212,13 +241,22 @@
     <div class="fgroup"><label>标签</label><select id="fTag"></select></div>
     <div class="fgroup"><label>LoRA</label><select id="fLora"></select></div>
     <div class="fgroup"><label>状态</label><select id="fStatus"></select></div>
-    <div class="fgroup"><label>评分</label><select id="fRating">
-      <option value="">不限</option>
-      <option value="unrated">未评分</option>
-      <option value="rated">已评分</option>
-      <option value="1">1 星以上</option><option value="2">2 星以上</option>
-      <option value="3">3 星以上</option><option value="4">4 星以上</option><option value="5">5 星</option>
-    </select></div>
+    <div class="fgroup"><label>评分</label>
+      <div class="rateFilter">
+        <select id="fRatingOp" aria-label="评分比较符">
+          <option value="">不限</option>
+          <option value="unrated">未评分</option>
+          <option value="rated">已评分</option>
+          <option value="eq">等于 =</option>
+          <option value="gte">至少 ≥</option>
+          <option value="lte">至多 ≤</option>
+        </select>
+        <select id="fRatingN" class="hidden" aria-label="星数">
+          <option value="1">1 星</option><option value="2">2 星</option>
+          <option value="3">3 星</option><option value="4">4 星</option><option value="5">5 星</option>
+        </select>
+      </div>
+    </div>
     <div class="fgroup"><label>排序</label><select id="fSort">
       <option value="new">最新优先</option><option value="rating">评分优先</option>
       <option value="name">文件名</option><option value="size">文件大小</option><option value="model">底模</option>
@@ -237,10 +275,12 @@
   <div class="modalBox">
     <button id="mClose" class="mClose" title="关闭 (Esc)">✕</button>
     <div class="mLeft">
-      <div class="mImgWrap"><img id="mImg" alt=""></div>
+      <div class="mImgWrap" id="mImgWrap"><img id="mImg" alt=""><button id="mFav" class="mFavBadge" title="设为精选 (S)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg></button><span id="mZoomBadge" class="mZoomBadge">100%</span></div>
       <div class="mRateBar">
-        <button id="mFav" class="btn small" title="设为精选 (S)">精选</button>
-        <div id="eStars" class="stars edit" title="点星星评分 1–5"></div>
+        <div class="rateStack">
+          <div id="eStars" class="stars edit" title="点星星评分 1–5"></div>
+          <div id="eRateLabel" class="rateLabel"></div>
+        </div>
       </div>
       <div class="mNav">
         <button id="mPrev" class="btn ghost small">← 上一张</button>
@@ -248,20 +288,20 @@
         <button id="mNext" class="btn primary small">下一张 →</button>
         <button id="mExpand" class="btn ghost small" title="放大 (F)">放大</button>
         <label class="autoNext"><input type="checkbox" id="autoNext"> 打分后自动下一张</label>
-        <span class="navHint muted">1–5 评分 · ←/→ 切换 · S 精选 · X 废片 · Esc 退出</span>
+        <span class="navHint muted">滚轮缩放/拖拽移动 · 双击复位 · 1–5 评分 · ←/→ 切换 · S 精选 · X 废片 · Esc 退出</span>
       </div>
     </div>
     <div class="mRight">
       <h2 id="mName"></h2>
       <div id="mBadges" class="badges"></div>
-      <div class="mActions"><button id="btnAddRedraw" class="btn primary small" title="把这张图送到工作台「重绘」页，提取提示词→转目标模型→图生图重绘">加入重绘</button><button id="btnAddUpscale" class="btn small" title="把这张图送到工作台「重绘 → 超分队列」，用 4x 模型原样放大">加入超分</button><button id="btnOpenFolder" class="btn ghost small">打开所在文件夹</button></div>
+      <div class="mActions"><button id="btnAddRedraw" class="btn primary small" title="把这张图送到工作台「重绘」页，提取提示词→转目标模型→图生图重绘">加入重绘</button><button id="btnAddUpscale" class="btn small" title="把这张图送到工作台「超分」页，用 4x 模型原样放大">加入超分</button><button id="btnOpenFolder" class="btn ghost small">打开所在文件夹</button></div>
       <div class="section edit">
         <div class="secHead"><h3>我的分类</h3><span id="mSaveHint" class="muted">修改会自动保存</span></div>
         <div class="erow"><label>状态</label><select id="eStatus"></select></div>
-        <div class="erow"><label>项目</label><input id="eProject" list="projList" placeholder="如 Krea2-安娜丝塔夏雪景"></div>
-        <div class="erow"><label>角色</label><input id="eCharacter" list="charList" placeholder="如 安娜丝塔夏 / 波奇酱"></div>
-        <div class="erow"><label>标签</label><input id="eTags" placeholder="逗号分隔，如 雪景, 冷蓝调, 壁纸"></div>
-        <div class="erow"><label>备注</label><textarea id="eNote" rows="2" placeholder="可写：用过的 LoRA 权重 / 想重跑的点 / 交付信息"></textarea></div>
+        <div class="erow"><label>项目</label><input id="eProject" list="projList"></div>
+        <div class="erow"><label>角色</label><input id="eCharacter" list="charList"></div>
+        <div class="erow"><label>标签</label><input id="eTags"></div>
+        <div class="erow"><label>备注</label><textarea id="eNote" rows="2"></textarea></div>
       </div>
       <div class="section">
         <div class="secHead"><h3>正向提示词</h3><button class="mini" data-copy="prompt">复制</button></div>
@@ -309,6 +349,19 @@
     </div>
   </div>
 </div>
+<div id="keysModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="keysTitle">
+  <div class="splitBox">
+    <button id="keysClose" class="mClose" title="关闭 (Esc)">✕</button>
+    <h2 id="keysTitle">⌨ 快捷键设置</h2>
+    <div class="lead">点击按键框后直接按下想要的新组合键（支持 Ctrl / Alt / Shift 组合）。工作台与图片库共用同一份配置，在一处修改两处生效。Esc 关闭弹窗、Ctrl+R 刷新为系统保留键，不可更改。</div>
+    <div id="kbGroups"></div>
+    <div class="splitActions">
+      <button id="btnKbSave" class="btn primary">保存快捷键</button>
+      <button id="btnKbReset" class="btn">恢复默认</button>
+      <span id="kbStatus" class="muted"></span>
+    </div>
+  </div>
+</div>
 <datalist id="projList"></datalist>
 <datalist id="charList"></datalist>
 <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -346,11 +399,13 @@ const STATUS = {raw:'原始', selected:'精选', rejected:'废片', exported:'�
 const PAGE_SIZE = 200;
 const state = { items: [], facets: null, view: [], current: null, idx: -1, editRating: 0, searchTimer: null, loading: false,
   saveTimer: null, autoNext: localStorage.getItem('galleryAutoNext') !== '0',
-  total: 0, hasMore: false, loadingMore: false };
+  total: 0, hasMore: false, loadingMore: false,
+  zoom: 1, panX: 0, panY: 0, drag: null };
 
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function toast(msg, ms=2200){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'), ms); }
 function shortModel(m){ if(!m) return '未知底模'; const a=m.split(',').map(x=>x.trim()).filter(Boolean); return a[0] + (a.length>1 ? ` +${a.length-1}` : ''); }
+const RATE_LABELS = ['未评分', '瞎眼', '差', '还行', '很好', '完美'];
 function starsText(r){ r=+r||0; return '★'.repeat(r) + '☆'.repeat(5-r); }
 function folderLabel(f){ return f || '（根目录）'; }
 
@@ -396,7 +451,21 @@ async function loadFacets(){
 }
 
 // 已选条件 chip：把当前筛选维度渲染成可移除标签
-const FILTER_FIELDS = [['fModel','底模'],['fFolder','文件夹'],['fProject','项目'],['fCharacter','角色'],['fTag','标签'],['fLora','LoRA'],['fStatus','状态'],['fRating','评分']];
+const FILTER_FIELDS = [['fModel','底模'],['fFolder','文件夹'],['fProject','项目'],['fCharacter','角色'],['fTag','标签'],['fLora','LoRA'],['fStatus','状态']];
+const RATE_OP_TEXT = {unrated:'未评分', rated:'已评分', eq:'=', gte:'≥', lte:'≤'};
+const RATE_OPS_NEED_N = ['eq','gte','lte'];
+function ratingActive(){ return !!$('fRatingOp').value; }
+function syncRatingN(){
+  const needN = RATE_OPS_NEED_N.includes($('fRatingOp').value);
+  $('fRatingN').classList.toggle('hidden', !needN);
+}
+function clearRatingFilter(){ $('fRatingOp').value=''; $('fRatingN').value='1'; syncRatingN(); }
+function ratingChipText(){
+  const op = $('fRatingOp').value;
+  if(!op) return '';
+  if(op==='unrated' || op==='rated') return RATE_OP_TEXT[op];
+  return (RATE_OP_TEXT[op]||op) + ' ' + $('fRatingN').value + ' 星';
+}
 function renderActiveFilters(){
   const box = $('afChips'); if(!box) return;
   const chips = [];
@@ -407,14 +476,20 @@ function renderActiveFilters(){
     const text = opt ? opt.textContent.trim() : v;
     chips.push(`<span class="afChip"><span class="afLabel">${esc(label)}</span><span class="afVal">${esc(text)}</span><button class="afX" data-clear="${id}" title="清除" aria-label="清除${esc(label)}筛选">×</button></span>`);
   }
+  if(ratingActive()){
+    chips.push(`<span class="afChip"><span class="afLabel">评分</span><span class="afVal">${esc(ratingChipText())}</span><button class="afX" data-clear="__rating" title="清除" aria-label="清除评分筛选">×</button></span>`);
+  }
   box.innerHTML = chips.join('');
   box.querySelectorAll('.afX').forEach(b => b.onclick = () => {
-    const sel = $(b.dataset.clear); if(sel) sel.value = '';
+    const key = b.dataset.clear;
+    if(key === '__rating') clearRatingFilter();
+    else { const sel = $(key); if(sel) sel.value = ''; }
     renderActiveFilters(); loadImages();
   });
 }
 function clearAllFilters(){
-  ['fModel','fFolder','fProject','fCharacter','fTag','fLora','fStatus','fRating'].forEach(id => { const el=$(id); if(el) el.value=''; });
+  ['fModel','fFolder','fProject','fCharacter','fTag','fLora','fStatus'].forEach(id => { const el=$(id); if(el) el.value=''; });
+  clearRatingFilter();
   $('fSort').value='new'; $('search').value='';
   renderActiveFilters();
 }
@@ -429,7 +504,9 @@ function buildQuery(){
   add('tag', $('fTag').value);
   add('lora', $('fLora').value);
   add('status', $('fStatus').value);
-  add('min_rating', $('fRating').value);
+  const op = $('fRatingOp').value;
+  add('rating_op', op);
+  if(RATE_OPS_NEED_N.includes(op)) add('rating_n', $('fRatingN').value);
   add('sort', $('fSort').value || 'new');
   return p.toString();
 }
@@ -560,7 +637,37 @@ function renderStars(hoverV){
     s.classList.toggle('on', i <= active);
     s.classList.toggle('hv', h > 0 && i <= h);
   });
+  const label = $('eRateLabel');
+  if(label){
+    label.textContent = RATE_LABELS[active] || RATE_LABELS[0];
+    label.classList.toggle('on', active > 0);
+  }
 }
+
+/* ===== 图片缩放：滚轮/按钮缩放 + 拖拽平移 + 双击/切图复位 ===== */
+const ZOOM_STEP = 1.18, ZOOM_MAX = 16;
+function applyZoom(){
+  const img = $('mImg'), wrap = img ? img.parentElement : null;
+  if(!img || !wrap) return;
+  img.style.transform = 'translate(' + state.panX + 'px,' + state.panY + 'px) scale(' + state.zoom + ')';
+  wrap.classList.toggle('zoomed', state.zoom > 1.001);
+  const badge = $('mZoomBadge');
+  if(badge) badge.textContent = Math.round(state.zoom * 100) + '%';
+}
+function setZoom(next, cx, cy){
+  const z = Math.min(ZOOM_MAX, Math.max(1, next));
+  const ratio = z / state.zoom;
+  // 以鼠标位置为锚点缩放，图片放大后仍停在指针附近
+  if(cx != null && cy != null && ratio !== 1){
+    state.panX = cx - (cx - state.panX) * ratio;
+    state.panY = cy - (cy - state.panY) * ratio;
+  }
+  state.zoom = z;
+  if(z <= 1.001){ state.panX = 0; state.panY = 0; }
+  applyZoom();
+}
+function resetZoom(){ state.zoom = 1; state.panX = 0; state.panY = 0; applyZoom(); }
+function zoomBy(factor){ setZoom(state.zoom * factor); }
 
 function setImmersive(on){
   $('modal').classList.toggle('immersive', !!on);
@@ -572,8 +679,7 @@ function setImmersive(on){
 function renderFavButton(){
   const b=$('mFav'); if(!b || !state.current) return;
   const on = state.current.status === 'selected';
-  b.classList.toggle('pinned', on);
-  b.textContent = on ? '已精选' : '精选';
+  b.classList.toggle('on', on);
   b.title = on ? '取消精选 (S)' : '设为精选 (S)';
 }
 
@@ -592,6 +698,7 @@ function renderModalBadges(d){
 function fillModal(d){
   state.current = d;
   state.editRating = +d.rating || 0;
+  resetZoom();
   $('mImg').src = '/media?id=' + d.id;
   $('mName').textContent = d.name;
   renderModalBadges(d);
@@ -694,6 +801,7 @@ async function openDetail(id){
 async function closeModal(){
   await flushSave();
   setImmersive(false);
+  resetZoom();
   $('modal').classList.add('hidden');
   trapFocus($('modal'), false);
   state.current = null;
@@ -876,7 +984,10 @@ $('splitModal').addEventListener('mousedown', ev => { if(ev.target === $('splitM
 
 // ---------- events ----------
 $('search').addEventListener('input', () => { clearTimeout(state.searchTimer); state.searchTimer = setTimeout(loadImages, 250); });
-['fModel','fFolder','fProject','fCharacter','fTag','fLora','fStatus','fRating','fSort'].forEach(id => $(id).addEventListener('change', () => { renderActiveFilters(); loadImages(); }));
+['fModel','fFolder','fProject','fCharacter','fTag','fLora','fStatus','fSort'].forEach(id => $(id).addEventListener('change', () => { renderActiveFilters(); loadImages(); }));
+$('fRatingOp').addEventListener('change', () => { syncRatingN(); renderActiveFilters(); loadImages(); });
+$('fRatingN').addEventListener('change', () => { renderActiveFilters(); loadImages(); });
+syncRatingN();
 renderActiveFilters();
 $('btnReset').onclick = () => { clearAllFilters(); loadImages(); };
 $('grid').addEventListener('click', async (ev) => {
@@ -905,35 +1016,160 @@ $('mFav').onclick = () => {
   setStatus(state.current.status === 'selected' ? 'raw' : 'selected');
 };
 $('mExpand').onclick = () => setImmersive(!$('modal').classList.contains('immersive'));
+
+/* 看图缩放交互：滚轮缩放（指针锚点）、拖拽平移、双击复位 */
+(function bindZoom(){
+  const wrap = $('mImgWrap'), img = $('mImg');
+  if(!wrap || !img) return;
+  wrap.addEventListener('wheel', ev => {
+    if(!state.current) return;
+    ev.preventDefault();
+    const r = wrap.getBoundingClientRect();
+    setZoom(state.zoom * (ev.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP), ev.clientX - r.left, ev.clientY - r.top);
+  }, {passive:false});
+  img.addEventListener('dblclick', ev => { ev.preventDefault(); resetZoom(); });
+  wrap.addEventListener('mousedown', ev => {
+    if(ev.target.closest('#mFav')) return;  // 精选角标不触发拖拽
+    if(state.zoom <= 1.001 || ev.button !== 0) return;
+    ev.preventDefault();
+    state.drag = {x:ev.clientX, y:ev.clientY, px:state.panX, py:state.panY};
+    wrap.classList.add('dragging');
+  });
+  window.addEventListener('mousemove', ev => {
+    if(!state.drag) return;
+    state.panX = state.drag.px + (ev.clientX - state.drag.x);
+    state.panY = state.drag.py + (ev.clientY - state.drag.y);
+    applyZoom();
+  });
+  window.addEventListener('mouseup', () => {
+    if(!state.drag) return;
+    state.drag = null;
+    wrap.classList.remove('dragging');
+  });
+})();
+
+/* 快捷键：组合键匹配（配置驱动） */
+function comboOf(ev){
+  const parts=[];
+  if(ev.ctrlKey) parts.push('Ctrl');
+  if(ev.altKey) parts.push('Alt');
+  if(ev.shiftKey) parts.push('Shift');
+  if(ev.metaKey) parts.push('Meta');
+  let k=ev.key;
+  if(['Control','Alt','Shift','Meta'].includes(k)) return '';
+  if(k===' ') k='Space';
+  else if(k.length===1) k=k.toUpperCase();
+  else if(/^arrow/i.test(k)) k='Arrow'+k.slice(5,6).toUpperCase()+k.slice(6).toLowerCase();
+  else if(k==='Escape') k='Escape';
+  else k=k.slice(0,1).toUpperCase()+k.slice(1).toLowerCase();
+  parts.push(k);
+  return parts.join('+');
+}
+let gk = null;  // 图片库快捷键配置缓存
+function gkKey(action){ return ((gk&&gk.gallery)||{})[action] || ({close:'Escape',search:'/',prev:'ArrowLeft',next:'ArrowRight',zoomIn:'+',zoomOut:'-',zoomReset:'0',rate1:'1',rate2:'2',rate3:'3',rate4:'4',rate5:'5',rate0:'0',favorite:'S',immersive:'F',rejected:'X',raw:'R'})[action] || ''; }
+async function loadGalleryKeys(){
+  try{
+    const d=await fetch('/api/shortcuts').then(r=>r.json());
+    if(d.ok) gk=d;
+  }catch(e){}
+}
+loadGalleryKeys();
+
+/* 快捷键配置弹窗 */
+let kbRecording = null;
+function renderKeys(){
+  if(!gk) return;
+  const box=$('kbGroups'); if(!box) return;
+  const labels=gk.labels||{}, cfg=gk.config||{};
+  box.innerHTML=Object.keys(labels).map(scope=>{
+    const acts=labels[scope]||{};
+    const items=Object.keys(acts).map(action=>{
+      const [name,desc]=acts[action];
+      const val=(cfg[scope]&&cfg[scope][action])||'';
+      return `<div class="kbItem"><div class="kbInfo"><div class="kbName">${esc(name)}</div><div class="kbDesc">${esc(desc)}</div></div>`
+        +`<button class="btn kbKey" data-scope="${scope}" data-action="${action}" title="点击后按新组合键">${esc(val||'未设置')}</button></div>`;
+    }).join('');
+    return `<div class="kbGroup"><h3>${scope==='gallery'?'图片库看图':'工作台'}</h3><div class="kbGrid">${items}</div></div>`;
+  }).join('');
+  box.querySelectorAll('.kbKey').forEach(b=>{
+    b.onclick=()=>{
+      if(kbRecording){ kbRecording.el.classList.remove('recording'); kbRecording=null; }
+      kbRecording={el:b, scope:b.dataset.scope, action:b.dataset.action};
+      b.classList.add('recording'); b.textContent='请按键…';
+      $('kbStatus').textContent='请按下组合键（Esc 取消）';
+    };
+  });
+}
+function openKeys(){ if(!gk){ toast('配置加载中，请稍候'); return; } renderKeys(); $('keysModal').classList.remove('hidden'); if(typeof trapFocus==='function') trapFocus($('keysModal'),true); }
+function closeKeys(){ $('keysModal').classList.add('hidden'); if(typeof trapFocus==='function') trapFocus($('keysModal'),false); if(kbRecording){ kbRecording.el.classList.remove('recording'); kbRecording=null; } $('kbStatus').textContent=''; }
+async function saveKeys(){
+  if(!gk){ toast('配置尚未加载'); return; }
+  const patch={studio:{},gallery:{}};
+  document.querySelectorAll('#kbGroups .kbKey').forEach(b=>{ const nv=b.dataset.newval; if(nv) patch[b.dataset.scope][b.dataset.action]=nv; });
+  const d=await fetch('/api/shortcuts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)}).then(r=>r.json());
+  if(d.ok){ gk=d; document.querySelectorAll('#kbGroups .kbKey').forEach(b=>delete b.dataset.newval); renderKeys(); toast('快捷键已保存'); }
+  else toast('保存失败：'+(d.error||''));
+}
+async function resetKeys(){
+  if(!window.confirm('将工作台与图片库快捷键恢复为系统默认方案，确定吗？')) return;
+  const d=await fetch('/api/shortcuts/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json());
+  if(d.ok){ gk=d; renderKeys(); toast('已恢复默认快捷键'); }
+}
+$('btnKeys').onclick=openKeys;
+$('keysClose').onclick=closeKeys;
+$('btnKbSave').onclick=saveKeys;
+$('btnKbReset').onclick=resetKeys;
+$('keysModal').addEventListener('mousedown', ev=>{ if(ev.target===$('keysModal')) closeKeys(); });
+
 document.addEventListener('keydown', ev => {
+  if(kbRecording){  // 录制模式：由配置弹窗处理
+    ev.preventDefault(); ev.stopPropagation();
+    if(ev.key==='Escape'){ kbRecording.el.textContent=gkKey(kbRecording.action)||'未设置'; }
+    else { const c=comboOf(ev); if(c){ kbRecording.el.textContent=c; kbRecording.el.dataset.newval=c; } }
+    kbRecording.el.classList.remove('recording'); kbRecording=null;
+    return;
+  }
   const splitOpen = !$('splitModal').classList.contains('hidden');
   if(splitOpen){
     if(ev.key === 'Escape'){ ev.preventDefault(); closeSplit(); }
     return;
   }
+  const keysOpen = !$('keysModal').classList.contains('hidden');
+  if(keysOpen){
+    if(ev.key === 'Escape'){ ev.preventDefault(); closeKeys(); }
+    return;
+  }
+  const combo=comboOf(ev);
+  const hit=action=>combo && combo===gkKey(action);
   const modalOpen = !$('modal').classList.contains('hidden');
   if(!modalOpen){
-    if(ev.key === '/' && document.activeElement !== $('search')){ ev.preventDefault(); $('search').focus(); }
+    if(hit('search') && document.activeElement !== $('search')){ ev.preventDefault(); $('search').focus(); }
     return;
   }
   const tag = (ev.target && ev.target.tagName) || '';
   const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-  if(ev.key === 'Escape'){
+  if(hit('close')){
     ev.preventDefault();
     if($('modal').classList.contains('immersive')) setImmersive(false);
     else closeModal();
     return;
   }
   if(typing) return;
-  const k = ev.key.toLowerCase();
-  if(ev.key === 'ArrowLeft'){ ev.preventDefault(); nav(-1); }
-  else if(ev.key === 'ArrowRight'){ ev.preventDefault(); nav(1); }
-  else if(/^[1-5]$/.test(ev.key)){ ev.preventDefault(); rate(+ev.key, false); }
-  else if(ev.key === '0'){ ev.preventDefault(); rate(0, false); }
-  else if(k === 's'){ ev.preventDefault(); setStatus(state.current && state.current.status === 'selected' ? 'raw' : 'selected'); }
-  else if(k === 'f'){ ev.preventDefault(); setImmersive(!$('modal').classList.contains('immersive')); }
-  else if(k === 'x'){ ev.preventDefault(); setStatus('rejected'); }
-  else if(k === 'r'){ ev.preventDefault(); setStatus('raw'); }
+  if(hit('prev')){ ev.preventDefault(); nav(-1); }
+  else if(hit('next')){ ev.preventDefault(); nav(1); }
+  else if(hit('zoomIn')){ ev.preventDefault(); zoomBy(ZOOM_STEP); }
+  else if(hit('zoomOut')){ ev.preventDefault(); zoomBy(1 / ZOOM_STEP); }
+  else if(state.zoom > 1.001 && hit('zoomReset')){ ev.preventDefault(); resetZoom(); }
+  else if(hit('rate1')){ ev.preventDefault(); rate(1, false); }
+  else if(hit('rate2')){ ev.preventDefault(); rate(2, false); }
+  else if(hit('rate3')){ ev.preventDefault(); rate(3, false); }
+  else if(hit('rate4')){ ev.preventDefault(); rate(4, false); }
+  else if(hit('rate5')){ ev.preventDefault(); rate(5, false); }
+  else if(hit('rate0')){ ev.preventDefault(); rate(0, false); }
+  else if(hit('favorite')){ ev.preventDefault(); setStatus(state.current && state.current.status === 'selected' ? 'raw' : 'selected'); }
+  else if(hit('immersive')){ ev.preventDefault(); setImmersive(!$('modal').classList.contains('immersive')); }
+  else if(hit('rejected')){ ev.preventDefault(); setStatus('rejected'); }
+  else if(hit('raw')){ ev.preventDefault(); setStatus('raw'); }
 });
 
 document.querySelectorAll('[data-copy]').forEach(btn => {
@@ -959,7 +1195,7 @@ $('btnAddUpscale').onclick = async () => {
   try{
     const r = await fetch('/api/upscale/add', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({id: state.current.id})}).then(x=>x.json());
-    if(r && r.ok){ btn.textContent='✓ 已加入'; toast && toast('已加入超分队列，去工作台「重绘 → 超分队列」处理'); }
+    if(r && r.ok){ btn.textContent='✓ 已加入'; toast && toast('已加入超分队列，去工作台「超分」页处理'); }
     else { btn.textContent=old; toast((r && r.error) || '加入失败'); }
   }catch(e){ btn.textContent=old; toast('加入失败：'+e); }
   const self=btn; setTimeout(()=>{ self.disabled=false; self.textContent=old; }, 1800);

@@ -25,7 +25,7 @@
    以及各 .vbs / .bat 里的 Python、脚本路径。
    我的环境（未知项先问我）：Python={PYTHON}；ComfyUI={COMFY_DIR}；output={OUTPUT_DIR}；工作流={WF_DIR}；ComfyUI 地址={COMFY_URL}；Ollama={OLLAMA_EXE}。
 4. 复制 auto_director/translate_config.example.json 为 translate_config.json，但不要读取、打印或提交我的 Key；提醒我自己填 Key 或设置环境变量 DEEPSEEK_API_KEY。
-5. 做 python -m py_compile 和 git status 检查；确保 translate_config.json、.session_token、studio.sqlite*、runs.jsonl、bridge/、workflows/、*.log、studio_webview_data/、image_manager/webview_data/、切图结果/、.p*-backup/ 没有被跟踪。
+5. 做 python -m py_compile 和 git status 检查；确保 translate_config.json、shortcuts.json、.session_token、studio.sqlite*、runs.jsonl、bridge/、workflows/、*.log、studio_webview_data/、image_manager/webview_data/、切图结果/、.p*-backup/ 没有被跟踪。
 6. 先启动提示词生成器验证环境：python auto_director/prompt_generator.py --serve --port 8767，检查 http://127.0.0.1:8767/api/config 和页面；再验证工作台 8766、图片库 8765 能启动（工作台会内嵌占用 8775/8777）。缺少 ComfyUI/模型/Key 时说明哪些功能仍不可用，不要自动下载。
 7. 不要自动出图、跑 GPU、重绘、超分或修改工作流/数据库；不要删除 .anchor 文件；不要 git push / force reset。最后报告：依赖检查结果、改了哪些文件、启动命令、验证结果、还缺什么。
 ```
@@ -44,6 +44,7 @@
 - **工作流库**：扫描 ComfyUI 工作流目录，识别提示词节点、Seed、分辨率、LoRA、输出节点；支持 PNG 模板导入与映射。
 - **自动化任务**：标签矩阵 + 工作流 + 组合方式（笛卡尔积/随机抽取/按位配对）→ AI 批量生成提示词（支持每组合多个变体）→ 串行出图（每条 N 张）→ 历史记录；旧“课题/素材”表保留兼容。
 - **画师库**：收集/收藏画师，一键填入任务的“画风”行并带权重（如 `(@画师名:1.2)`）。
+- **共享快捷键配置**：工作台与图片库共用 `auto_director/shortcuts.json`（首次从 `shortcuts.example.json` 复制）；属于本机个人配置，不提交。
 - **重绘队列**：从图片库把图加入重绘 → 原提示词转中文/可编辑 → 转目标模型提示词 → 排队执行。
 - **4x 超分队列**：从图片库把图加入超分 → 用超分工作流放大 → 结果回图片库索引并可归档到超分历史。
 - **AI 补全 / 翻译**：DeepSeek 为主；可选 Ark / OpenAI 兼容接口 / Ollama 兜底。Key 只保存在本机 `translate_config.json` 或环境变量 `DEEPSEEK_API_KEY`。
@@ -191,6 +192,9 @@ python image_manager\gallery_server.py --open  # 浏览器版
 HuiShi-ComfyUI-Studio/
 ├─ auto_director/
 │  ├─ studio_app.py            # 工作台桌面入口
+│  ├─ launcher.py              # 工作台窗口感知启动器（start_studio.vbs 调用）
+│  ├─ shortcuts.py             # 共享快捷键配置
+│  ├─ shortcuts.example.json   # 快捷键配置模板
 │  ├─ studio_server.py         # 工作台 HTTP API（8766）
 │  ├─ studio.html              # 工作台前端
 │  ├─ studio_runner.py         # 出图/重绘/超分/批量队列引擎

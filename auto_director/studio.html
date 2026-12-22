@@ -147,7 +147,18 @@
   .artCardOps{display:flex;gap:6px;padding:0 10px 10px}
   .artCardOps .btn{flex:1;min-width:0}
   /* 画师库增强：收藏 / 权重 / 组合器 / 大图预览 */
-  :root{--art-side-w:300px;--art-icon:24px}
+  :root{--art-side-w:300px;--art-icon:24px;--kb-gap:8px;--kb-key-min:104px;--kb-group-gap:16px}
+  /* 快捷键配置 */
+  .kbGroup{margin-bottom:var(--kb-group-gap)}
+  .kbGroup h3{font-size:var(--fs-3);color:var(--text-1);margin:0 0 var(--kb-gap)}
+  .kbGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:var(--kb-gap)}
+  .kbItem{display:flex;align-items:center;gap:var(--kb-gap);background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-md);padding:6px 10px}
+  .kbItem .kbInfo{flex:1;min-width:0}
+  .kbItem .kbName{font-size:var(--fs-2);color:var(--text-1)}
+  .kbItem .kbDesc{font-size:var(--fs-1);color:var(--muted)}
+  .kbKey{min-width:var(--kb-key-min);font-family:Consolas,monospace;font-size:var(--fs-2)}
+  .kbKey.recording{border-color:var(--accent);color:var(--accent-text);background:var(--surface-active)}
+  .kbKey.conflict{border-color:var(--bad);color:var(--bad-text)}
   .artLayout{display:flex;gap:12px;align-items:flex-start}
   .artMain{flex:1;min-width:0}
   .artSide{width:var(--art-side-w);flex:0 0 var(--art-side-w);position:sticky;top:70px}
@@ -376,6 +387,7 @@
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
   <symbol id="i-redo" viewBox="0 0 24 24"><path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 1-2-5l3 2"/></symbol>
+  <symbol id="i-upscale" viewBox="0 0 24 24"><rect x="4" y="15" width="16" height="6" rx="1"/><path d="M12 3v10M8 7l4-4 4 4"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
@@ -412,6 +424,7 @@
       <button class="navItem active" data-page="overview"><svg class="ico" aria-hidden="true"><use href="#i-grid"/></svg>工作台</button>
       <button class="navItem" data-page="runs"><svg class="ico" aria-hidden="true"><use href="#i-play"/></svg>运行</button>
       <button class="navItem" data-page="redraw"><svg class="ico" aria-hidden="true"><use href="#i-redo"/></svg>重绘</button>
+      <button class="navItem" data-page="upscale"><svg class="ico" aria-hidden="true"><use href="#i-upscale"/></svg>超分</button>
       <button class="navItem" data-page="gallery"><svg class="ico" aria-hidden="true"><use href="#i-image"/></svg>图片库</button>
     </div>
     <div class="navGroup">
@@ -511,6 +524,7 @@
           <span class="muted" id="tkNWrap">抽取数量</span><input type="number" id="tkN" min="1" max="64" value="8" style="width:76px"></div>
         <div class="row"><label>变体数</label><input type="number" id="tkVariants" min="1" max="20" value="1" style="width:76px">
           <span class="muted">同一组合让 AI 写几个不同版本（1 = 不做变体）</span></div>
+        <div class="row"><label>画风差异化</label><label class="muted" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="tkCrossDiverse" checked> 让不同画风/组合的提示词在构图、光线、氛围等自由部分写得不一样（会逐个生成，稍慢）</label></div>
         <div class="row"><label>每条张数</label><input type="number" id="tkPer" min="1" max="50" value="1" style="width:76px">
           <span class="muted">每个比例下、每条提示词换 seed 出几张（选了 2 个比例就是 ×2）</span></div>
         <div class="row"><label></label><button class="btn" id="btnTkEstimate">算一下预计产出</button>
@@ -617,19 +631,32 @@
         <div id="rdHistEmpty" class="muted hidden" style="text-align:center;padding:24px 0">还没有历史记录。</div>
       </div>
 
+    </section>
+
+    <section id="page-upscale" class="page hidden">
+      <div class="pageHead">
+        <div><h1>超分</h1><div class="sub">把图片原样放大 4 倍（不缩小、不改提示词），用 <code>4xUltrasharp</code> 工作流。结果图自动进图片库索引。</div></div>
+        <div class="editActions">
+          <button class="btn small" id="btnUpRefresh">刷新队列</button>
+          <button class="btn primary small" id="btnUpStart">开始超分</button>
+        </div>
+      </div>
+
+      <div class="panel" style="max-width:1120px">
+        <div class="panelHead"><h2>超分配置</h2></div>
+        <div class="row"><label>超分工作流</label><select id="upWorkflow" style="flex:1;min-width:0"></select>
+          <span class="muted" id="upWorkflowHint"></span></div>
+        <div class="hint" style="margin-top:8px">在图片库详情里点「加入超分」的图会出现在下方队列。工作流须在「工作流」页导入并标为就绪；改动下拉框即自动保存。点结果卡片的「完成」归档到超分历史。</div>
+      </div>
+
       <div class="panel" style="max-width:1120px">
         <div class="panelHead"><h2>超分队列</h2><span class="muted" id="upQueueCount"></span>
           <div style="margin-left:auto;display:flex;gap:6px">
-            <button class="btn small" id="btnUpRefresh">刷新</button>
             <button class="btn small" id="btnUpClearDone">清除已完成</button>
-            <button class="btn primary small" id="btnUpStart">开始超分</button>
           </div>
         </div>
-        <div class="hint">在图片库详情里点「⬆ 加入超分」的图会出现在这里。用 <code>4xUltrasharp</code> 模型原样放大 4 倍（不缩小、不改提示词）。结果图会自动进图片库索引；点「完成」归档到超分历史。</div>
-        <div class="row" style="margin-top:8px"><label>超分工作流</label><select id="upWorkflow" style="flex:1;min-width:0"></select>
-          <span class="muted" id="upWorkflowHint"></span></div>
         <div id="upList" class="grid" style="margin-top:8px"></div>
-        <div id="upEmpty" class="muted hidden" style="text-align:center;padding:30px 0">队列是空的。去「图片库」打开一张图，点「⬆ 加入超分」。</div>
+        <div id="upEmpty" class="muted hidden" style="text-align:center;padding:30px 0">队列是空的。去「图片库」打开一张图，点「加入超分」。</div>
       </div>
 
       <div class="panel" style="max-width:1120px">
@@ -746,6 +773,15 @@
         <div class="hint">DeepSeek：Base URL 用 <code>https://api.deepseek.com</code>，模型 <code>deepseek-chat</code>（便宜、快）；Key 留空 = 保持原 Key。豆包：Base URL 用 <code>https://ark.cn-beijing.volces.com/api/v3</code>，模型填推理接入点 ID。切换服务商后新翻译会按新服务商重新生成（缓存按服务商+模型区分）。</div>
         <pre id="trResult" class="pre" style="display:none;margin-top:10px"></pre>
       </div>
+      <div class="panel" style="max-width:860px">
+        <div class="panelHead"><h2>快捷键</h2><span class="muted" id="kbStatus"></span></div>
+        <div class="hint" style="margin-bottom:10px">点击按键框后直接按下想要的新组合键（支持 Ctrl / Alt / Shift 组合）。工作台与图片库共用同一份配置，在一处修改两处生效。Esc 关闭弹窗、Ctrl+R 刷新为系统保留键，不可更改。</div>
+        <div id="kbGroups"></div>
+        <div class="row" style="margin-top:12px"><label></label>
+          <button class="btn primary" id="btnKbSave">保存快捷键</button>
+          <button class="btn" id="btnKbReset">恢复默认</button>
+        </div>
+      </div>
       <div class="panel" style="max-width:860px"><div class="warnBox">其他设置（默认输出节点、自动标签映射、导演桥目录、备份等）将持续完善。</div></div>
     </section>
 
@@ -843,7 +879,7 @@ function setPage(p){
   state.page=p;
   const navKey = (p==='task-edit') ? 'tasks' : p;
   document.querySelectorAll('.navItem').forEach(b=>b.classList.toggle('active', b.dataset.page===navKey));
-  ['overview','workflows','tasks','task-edit','embed','redraw','runs','history','artists','settings','placeholder'].forEach(x=>{ const el=$('page-'+x); if(el) el.classList.add('hidden'); });
+  ['overview','workflows','tasks','task-edit','embed','redraw','upscale','runs','history','artists','settings','placeholder'].forEach(x=>{ const el=$('page-'+x); if(el) el.classList.add('hidden'); });
   if(p==='overview') $('page-overview').classList.remove('hidden');
   else if(p==='workflows'){ $('page-workflows').classList.remove('hidden'); loadWorkflows(); }
   else if(p==='tasks'){ $('page-tasks').classList.remove('hidden'); loadTasks(); }
@@ -851,9 +887,10 @@ function setPage(p){
   else if(p==='gallery'||p==='promptlab'){ $('page-embed').classList.remove('hidden'); openEmbed(p); }
   else if(p==='runs'){ $('page-runs').classList.remove('hidden'); loadRunPage(); }
   else if(p==='redraw'){ $('page-redraw').classList.remove('hidden'); loadRedrawPage(); }
+  else if(p==='upscale'){ $('page-upscale').classList.remove('hidden'); loadUpscalePage(); }
   else if(p==='history'){ $('page-history').classList.remove('hidden'); loadHistory(); }
   else if(p==='artists'){ $('page-artists').classList.remove('hidden'); loadArtists(); }
-  else if(p==='settings'){ $('page-settings').classList.remove('hidden'); loadTranslateSettings(); }
+  else if(p==='settings'){ $('page-settings').classList.remove('hidden'); loadTranslateSettings(); loadShortcuts(); }
 }
 
 async function loadOverview(){
@@ -1450,6 +1487,83 @@ const TR_DEFAULTS = {
   ollama:{base:'http://127.0.0.1:11434', model:'qwen2.5:3b'}
 };
 let trSettings=null;
+/* ===== 快捷键配置（工作台 + 图片库共用后端配置） ===== */
+let kbData = null, kbRecording = null;
+function comboOf(ev){
+  const parts=[];
+  if(ev.ctrlKey) parts.push('Ctrl');
+  if(ev.altKey) parts.push('Alt');
+  if(ev.shiftKey) parts.push('Shift');
+  if(ev.metaKey) parts.push('Meta');
+  let k=ev.key;
+  if(['Control','Alt','Shift','Meta'].includes(k)) return null;
+  if(k===' ') k='Space';
+  else if(k.length===1) k=k.toUpperCase();
+  else if(/^arrow/i.test(k)) k='Arrow'+k.slice(5,6).toUpperCase()+k.slice(6).toLowerCase();
+  else if(k==='Escape') k='Escape';
+  else k=k.slice(0,1).toUpperCase()+k.slice(1).toLowerCase();
+  parts.push(k);
+  return parts.join('+');
+}
+async function loadShortcuts(){
+  const d=await api('/api/shortcuts');
+  if(!d.ok){ toast('读取快捷键配置失败'); return; }
+  kbData=d; renderShortcuts();
+}
+function renderShortcuts(){
+  if(!kbData) return;
+  const box=$('kbGroups'); if(!box) return;
+  const cfg=kbData.config||{}, labels=kbData.labels||{};
+  const scopeName={studio:'工作台', gallery:'图片库看图'};
+  box.innerHTML=Object.keys(labels).map(scope=>{
+    const acts=labels[scope]||{};
+    const items=Object.keys(acts).map(action=>{
+      const [name,desc]=acts[action];
+      const val=(cfg[scope]&&cfg[scope][action])||'';
+      return `<div class="kbItem"><div class="kbInfo"><div class="kbName">${esc(name)}</div><div class="kbDesc">${esc(desc)}</div></div>`
+        +`<button class="btn kbKey" data-scope="${scope}" data-action="${action}" title="点击后按新组合键">${esc(val||'未设置')}</button></div>`;
+    }).join('');
+    return `<div class="kbGroup"><h3>${esc(scopeName[scope]||scope)}</h3><div class="kbGrid">${items}</div></div>`;
+  }).join('');
+  box.querySelectorAll('.kbKey').forEach(b=>{
+    b.onclick=()=>{
+      if(kbRecording){ kbRecording.el.classList.remove('recording'); kbRecording=null; }
+      kbRecording={el:b, scope:b.dataset.scope, action:b.dataset.action};
+      b.classList.add('recording'); b.textContent='请按键…';
+      const st=$('kbStatus'); if(st) st.textContent='正在录制：'+b.closest('.kbItem').querySelector('.kbName').textContent+'（按 Esc 取消）';
+    };
+  });
+  const st=$('kbStatus'); if(st) st.textContent='';
+}
+document.addEventListener('keydown', ev=>{
+  if(!kbRecording) return;
+  ev.preventDefault(); ev.stopPropagation();
+  if(ev.key==='Escape'){ kbRecording.el.textContent=(kbData.config[kbRecording.scope]||{})[kbRecording.action]||'未设置'; }
+  else {
+    const combo=comboOf(ev);
+    if(combo){ kbRecording.el.textContent=combo; kbRecording.el.dataset.newval=combo; }
+  }
+  kbRecording.el.classList.remove('recording'); kbRecording=null;
+}, true);
+async function saveShortcuts(){
+  if(!kbData){ toast('配置尚未加载'); return; }
+  const patch={studio:{}, gallery:{}};
+  document.querySelectorAll('#kbGroups .kbKey').forEach(b=>{
+    const nv=b.dataset.newval;
+    if(nv) patch[b.dataset.scope][b.dataset.action]=nv;
+  });
+  const d=await post('/api/shortcuts', patch);
+  if(d.ok){ kbData=d; document.querySelectorAll('#kbGroups .kbKey').forEach(b=>delete b.dataset.newval); renderShortcuts(); toast('快捷键已保存'); }
+  else toast('保存失败：'+(d.error||''));
+}
+async function resetShortcuts(){
+  if(!(await askConfirm('恢复默认快捷键','将工作台与图片库快捷键恢复为系统默认方案，确定吗？','恢复默认'))) return;
+  const d=await post('/api/shortcuts/reset', {});
+  if(d.ok){ kbData=d; renderShortcuts(); toast('已恢复默认快捷键'); }
+}
+$('btnKbSave').onclick=saveShortcuts;
+$('btnKbReset').onclick=resetShortcuts;
+
 async function loadTranslateSettings(){
   const d=await api('/api/settings/translate');
   if(!d.ok){ toast('读取翻译设置失败'); return; }
@@ -1522,23 +1636,37 @@ function closeImg(){ $('imgModal').classList.add('hidden'); trapFocus($('imgModa
 
 // 显式二次确认弹窗：替代点击即删，删除前必须明确确认
 let _confirmCb = null;
-function closeConfirm(){ const el=$('confirmModal'); if(el.classList.contains('hidden')) return; el.classList.add('hidden'); if(typeof trapFocus==='function') trapFocus(el, false); _confirmCb=null; }
+let _confirmCancelCb = null;
 function confirmAction(opts){
   const el=$('confirmModal'); if(!el) return;
   $('cfTitle').textContent = opts.title || '确认操作';
   $('cfMsg').textContent = opts.message || '';
   $('cfOk').textContent = opts.confirmText || '确认删除';
   _confirmCb = opts.onConfirm || null;
+  _confirmCancelCb = opts.onCancel || null;
   el.classList.remove('hidden');
   if(typeof trapFocus==='function') trapFocus(el, true);
   setTimeout(()=>$('cfCancel').focus(), 50);
 }
+function closeConfirm(){
+  const el=$('confirmModal'); if(el.classList.contains('hidden')) return;
+  el.classList.add('hidden'); if(typeof trapFocus==='function') trapFocus(el, false);
+  const cb=_confirmCancelCb; _confirmCb=null; _confirmCancelCb=null;
+  if(cb) cb();
+}
 $('cfCancel').onclick = closeConfirm;
 $('cfOk').onclick = async () => {
-  const cb = _confirmCb; closeConfirm();
+  const cb = _confirmCb; _confirmCancelCb=null; closeConfirm();
   if(cb) await cb();
 };
 $('confirmModal').addEventListener('mousedown', ev => { if(ev.target === $('confirmModal')) closeConfirm(); });
+/* Promise 版确认框：确定返回 true，取消返回 false。供快捷键重置、未保存提醒等复用。 */
+function askConfirm(title, message, confirmText){
+  return new Promise(resolve=>{
+    confirmAction({title:title||'确认操作', message:message||'', confirmText:confirmText||'确定',
+      onConfirm:()=>resolve(true), onCancel:()=>resolve(false)});
+  });
+}
 
 let _promptCb = null;
 function closePrompt(){ const el=$('promptModal'); if(el.classList.contains('hidden')) return; el.classList.add('hidden'); _promptCb=null; }
@@ -1760,7 +1888,20 @@ document.addEventListener('keydown',ev=>{
   if(!$('imgModal').classList.contains('hidden')){ closeImg(); ev.preventDefault(); return; }
   if(!$('modal').classList.contains('hidden')){ closeDetail(); ev.preventDefault(); }
 });
-document.querySelectorAll('.navItem').forEach(b=>b.onclick=()=>{
+// 任务表单改动 → dirty 标记（提示词 textarea 走自动保存，不计入表单 dirty）
+document.addEventListener('input', ev=>{
+  if(state.page==='task-edit' && ev.target && ev.target.closest && ev.target.closest('#page-task-edit')){
+    if(ev.target.tagName==='TEXTAREA' && ev.target.closest('.tkPrompt')) return;
+    tkCheckDirty();
+  }
+});
+document.addEventListener('change', ev=>{
+  if(state.page==='task-edit' && ev.target && ev.target.closest && ev.target.closest('#page-task-edit')) tkCheckDirty();
+});
+
+document.querySelectorAll('.navItem').forEach(b=>b.onclick=async()=>{
+  if(b.dataset.page===state.page) return;
+  if(!(await confirmLeave())) return;  // 有未保存改动时确认
   if(b.dataset.page==='runs'){ state.runBlankOnOpen=true; state.runCurrentId=0; state.runDetail=null; }
   setPage(b.dataset.page);
 });
@@ -1790,7 +1931,8 @@ const EMBED = {
   promptlab: { title:'提示词生成器', sub:'手动转换 / 批量组合提示词。独立服务 127.0.0.1:8777', url:'http://127.0.0.1:8777/' },
 };
 const TK_STATUS = {draft:'待生成提示词', ready:'提示词就绪', running:'出图中', done:'已完成', failed:'失败'};
-const tk = { meta:null, items:[], filter:'', cur:null, workflows:[], matrix:[], aspects:[], aspectAll:[] };
+const tk = { meta:null, items:[], filter:'', cur:null, workflows:[], matrix:[], aspects:[], aspectAll:[],
+  dirty:false, savedSnapshot:'', cachedForm:null, cachedTaskId:null, promptPending:0 };
 
 async function loadTaskMeta(){
   if(tk.meta) return tk.meta;
@@ -1812,8 +1954,8 @@ function renderProviderSelect(list){
     const tag = p.ready ? (p.model?` · ${p.model}`:'') : '（未填 Key）';
     return `<option value="${esc(p.key)}"${p.ready?'':' data-nokey="1"'}>${esc(p.label)}${esc(tag)}</option>`;
   }).join('');
-  // 默认选第一个已配置的；否则保持上次选择
-  const ready = list.find(p=>p.ready);
+  // 默认选配置里指定的服务商（如豆包），其次第一个已配置的；否则保持上次选择
+  const ready = list.find(p=>p.default && p.ready) || list.find(p=>p.ready);
   if(prev && list.some(p=>p.key===prev)) sel.value=prev;
   else if(ready) sel.value=ready.key;
   tkProviderHint();
@@ -1957,11 +2099,51 @@ function tkForm(){
     title:$('tkName').value.trim(), workflow_id:+$('tkWorkflow').value||0,
     target:$('tkTarget').value, matrix:tk.matrix, fixed_tags:$('tkFixed').value,
     combo_mode:$('tkCombo').value, n_combos:+$('tkN').value||8,
-    variant_count:+$('tkVariants').value||1, images_per_prompt:+$('tkPer').value||1,
+    variant_count:+$('tkVariants').value||1, cross_diverse:!!($('tkCrossDiverse')||{}).checked, images_per_prompt:+$('tkPer').value||1,
     aspect:(tk.aspects||[]).join(','), megapixels:+$('tkMp').value||0,
     seed_mode:$('tkSeedMode').value, seed_value:$('tkSeedValue').value,
     lora_overrides:$('tkLora').value, negative:$('tkNegative').value, note:$('tkNote').value,
   };
+}
+
+/* ===== 任务编辑：未保存改动防护（dirty 标记 + 提示词自动保存） ===== */
+function tkSnapshot(){
+  try{ return JSON.stringify(tkForm()); }catch(e){ return ''; }
+}
+function tkMarkSaved(){ tk.savedSnapshot=tkSnapshot(); tk.dirty=false; updateDirtyUI(); }
+function tkCheckDirty(){
+  if(state.page!=='task-edit') return;
+  const now=tkSnapshot();
+  const dirty = now!==tk.savedSnapshot;
+  if(dirty!==tk.dirty){ tk.dirty=dirty; updateDirtyUI(); }
+}
+function updateDirtyUI(){
+  const hint=$('tkSaveHint');
+  if(hint && tk.dirty && hint.textContent.indexOf('未保存')<0) hint.textContent='有未保存的改动';
+}
+/* 提示词单条编辑自动保存：输入后延迟落库，避免"改了没存就没了" */
+const _tkPromptTimers={};
+function schedulePromptSave(pid, box){
+  clearTimeout(_tkPromptTimers[pid]);
+  tk.promptPending++;
+  _tkPromptTimers[pid]=setTimeout(async()=>{
+    delete _tkPromptTimers[pid];
+    tk.promptPending=Math.max(0, tk.promptPending-1);
+    if(!tk.cur) return;
+    const r=await post(`/api/tasks/${tk.cur.id}/prompts/${pid}/update`, {
+      prompt:box.querySelector('[data-f=prompt]').value,
+      negative:box.querySelector('[data-f=negative]').value
+    });
+    const h=$('tkSaveHint');
+    if(h) h.textContent = r.ok ? '提示词已自动保存' : '提示词自动保存失败，请点保存';
+  }, 700);
+}
+/* 切页/关窗前：有未保存改动则确认 */
+async function confirmLeave(){
+  if(!tk.dirty && !tk.promptPending) return true;
+  return await askConfirm('有未保存的改动',
+    '当前任务表单或提示词有改动尚未保存，离开后这些改动会丢失。确定离开吗？',
+    '放弃改动并离开');
 }
 
 function tkFill(t){
@@ -1969,6 +2151,7 @@ function tkFill(t){
   tkSetMatrix(t.matrix);
   $('tkCombo').value=t.combo_mode||'cartesian'; $('tkN').value=t.n_combos||8;
   $('tkVariants').value=t.variant_count||1; $('tkPer').value=t.images_per_prompt||1;
+  if($('tkCrossDiverse')) $('tkCrossDiverse').checked=(t.cross_diverse!==0);
   tkSetAspects(String(t.aspect||'').split(',').map(x=>x.trim()).filter(Boolean)); $('tkMp').value=t.megapixels||1.0;
   $('tkSeedMode').value=t.seed_mode||'random'; $('tkSeedValue').value=t.seed_value||'';
   $('tkLora').value=(t.loras||[]).map(x=>`${x.name}=${x.weight}`).join('\n');
@@ -1995,6 +2178,7 @@ async function openTaskEditor(id){
     ['tkName','tkFixed','tkSeedValue','tkLora','tkNegative','tkNote','tkAddPrompt','tkAddNeg'].forEach(x=>{ if($(x)) $(x).value=''; });
     tkSetMatrix(null); tkSetAspects([]);
     $('tkVariants').value=1; $('tkPer').value=1; $('tkN').value=8; $('tkMp').value=1.0;
+    if($('tkCrossDiverse')) $('tkCrossDiverse').checked=true;
     $('tkEstimate').innerHTML=''; $('tkPrompts').innerHTML='<div class="muted">保存任务后可以生成提示词。</div>';
     $('tkPromptCount').textContent=''; $('tkGenHint').textContent='';
     $('btnTkGen').disabled=true; $('btnTkGenNoLLM').disabled=true; $('btnTkStart').disabled=true;
@@ -2009,6 +2193,7 @@ async function openTaskEditor(id){
     renderTaskPrompts(d.item);
   }
   setPage('task-edit');
+  tkMarkSaved();  // 以当前表单为基线，后续改动才算 dirty
 }
 
 function renderTaskPrompts(t){
@@ -2032,6 +2217,10 @@ function renderTaskPrompts(t){
       const r=await post(`/api/tasks/${t.id}/prompts/${pid}/update`, {prompt:box.querySelector('[data-f=prompt]').value, negative:box.querySelector('[data-f=negative]').value});
       toast(r.ok?'已保存':(r.error||'保存失败'));
     };
+    // 输入后自动保存（提示词改动不再依赖手动点保存）
+    box.querySelectorAll('textarea[data-f]').forEach(ta=>{
+      ta.addEventListener('input', ()=>schedulePromptSave(pid, box));
+    });
     box.querySelector('[data-act=del]').onclick=()=>{
       const pf = box.querySelector('[data-f=prompt]');
       const preview = pf ? (pf.value.trim().slice(0,40) || '这条提示词') : '这条提示词';
@@ -2078,6 +2267,7 @@ async function tkSave(){
   hint.textContent=''; tk.cur = r.item; $('tkTitle').textContent='编辑任务 #'+r.item.id;
   ['btnTkGen','btnTkGenNoLLM','btnTkStart'].forEach(x=>{ if($(x)) $(x).disabled=false; });
   renderTaskPrompts(r.item);
+  tkMarkSaved();
   toast('已保存');
   return true;
 }
@@ -2244,7 +2434,6 @@ async function loadRedrawPage(){
   }catch(e){ toast('读取重绘配置失败：'+e); }
   await loadRedrawQueue();
   await loadRedrawHistory();
-  await loadUpscalePage();
 }
 
 /* ================= 超分队列 ================= */
@@ -2563,7 +2752,8 @@ if($('btnSide')) $('btnSide').onclick = ()=>setSideOff(!document.body.classList.
 try{ if(localStorage.getItem('sideOff')==='1') setSideOff(true); }catch(e){}
 
 /* ---------- 顶栏刷新 ---------- */
-function reloadWorkbench(){
+async function reloadWorkbench(){
+  if(!(await confirmLeave())) return;
   const btn=$('btnReload');
   if(btn){ btn.disabled=true; btn.textContent='刷新中…'; }
   try{ location.reload(); }catch(e){ window.location.href = window.location.href; }
@@ -2571,9 +2761,15 @@ function reloadWorkbench(){
 }
 if($('btnReload')) $('btnReload').onclick = reloadWorkbench;
 document.addEventListener('keydown', e=>{
-  if(e.key==='F5' || ((e.ctrlKey||e.metaKey) && (e.key==='r'||e.key==='R'))){
+  // Ctrl+R 为系统保留刷新键；F5 走可配置方案
+  const reloadKey = ((kbData&&kbData.config&&kbData.config.studio)||{}).reload || 'F5';
+  if(comboOf(e)===reloadKey || ((e.ctrlKey||e.metaKey) && (e.key==='r'||e.key==='R'))){
     e.preventDefault(); reloadWorkbench();
   }
+});
+// 关窗兜底：有未保存改动时触发浏览器原生确认（webview 下尽力而为）
+window.addEventListener('beforeunload', ev=>{
+  if(tk.dirty){ ev.preventDefault(); ev.returnValue=''; return ''; }
 });
 
 /* ---------- 运行页：改用自动化任务 ---------- */
@@ -2657,6 +2853,7 @@ async function loadOverviewTasks(){
 
 (async function init(){
   renderChips();
+  try{ await loadShortcuts(); }catch(e){}  // 预加载快捷键配置（静默）
   try{
     await loadOverview(); await loadOverviewTasks(); await loadFolders(); await loadWorkflows();
     const h = (location.hash || '').replace(/^#/, '');

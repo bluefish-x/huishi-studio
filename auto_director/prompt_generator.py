@@ -832,7 +832,7 @@ def combine_groups(groups, fixed_tags="", mode="cartesian", n=8):
 
 
 def _expand_one(index, total, label, raw, target, use_llm=True, variant_no=1, variant_total=1, avoid=None,
-                provider=None):
+                provider=None, peers=None):
     provider_name, model = _meta(provider)
     warnings, fallback, fallback_reason, attempts = [], False, "", 0
     prompt, neg_extra = None, ""
@@ -855,6 +855,18 @@ def _expand_one(index, total, label, raw, target, use_llm=True, variant_no=1, va
             if prev:
                 base_user += "【已生成的版本，请明显区别于它们】\n" + "\n".join(
                     "%d. %s" % (i + 1, p[:600]) for i, p in enumerate(prev)) + "\n"
+        # 跨组合差异化：本任务里其他画风/组合已生成的提示词。要求保留本组合的规定标签，
+        # 但构图、光线、氛围、镜头、细节等自由发挥部分要明显区别于它们。
+        peer_lines = [str(p or "").strip() for p in (peers or []) if str(p or "").strip()]
+        if peer_lines:
+            base_user += (
+                "【本任务其他画风/组合的提示词——自由发挥部分请明显区别于它们】\n"
+                "这些是同一任务里其他画风/组合已经写好的提示词。本条必须保留本组合规定好的标签"
+                "（角色、作品、服装、场景、画风标签、触发词、LoRA、锁定项），但你可以自由发挥的部分——"
+                "构图视角、光线方向与时间、色彩关系、氛围情绪、镜头景别、材质与细节修饰——"
+                "要与它们明显不同，换一种写法，不要套用相同的补充描述或相同的句式。\n"
+                + "\n".join("%d. %s" % (i + 1, p[:600]) for i, p in enumerate(peer_lines)) + "\n"
+            )
         base_user += "只扩写这一个组合，输出 JSON：{\"prompt\":\"...\",\"negative\":\"...\"}"
         feedback = ""
         last_errors = []
@@ -916,12 +928,16 @@ def _expand_one(index, total, label, raw, target, use_llm=True, variant_no=1, va
 
 
 def batch(groups_text="", fixed_tags="", target="anima", mode="cartesian", n=8, use_llm=True, matrix=None,
-          variants=1, provider=None):
+          variants=1, provider=None, cross_diverse=True):
     """批量组合并扩写。
 
     variants > 1 时，每个标签组合会生成多个写法不同的版本（同一组合的第 2 个及以后的版本
     会把前面已生成的版本作为「请明显区别于它们」的上下文）。items 里用 combo_index /
     variant_no 标明归属。
+
+    cross_diverse=True 时，不同组合之间也做差异化：顺序生成，把已生成的其他组合提示词
+    作为 peers 传给后续组合，让自由发挥部分（构图/光线/氛围/镜头/细节）互相错开，
+    但各自的规定标签保持不变。开启后组合间不再并行（否则后面的看不到前面的结果）。
     """
     target = str(target or "anima").lower()
     if target not in TARGETS:
@@ -941,8 +957,19 @@ def batch(groups_text="", fixed_tags="", target="anima", mode="cartesian", n=8, 
     warnings = list(info.get("warnings") or [])
     items = []
 
+    # 跨组合差异化需要「后面的组合能看到前面已生成的提示词」，因此组合间必须顺序生成。
+    # 关闭时沿用原来的 3 路并发。
+    seq = bool(cross_diverse and use_llm and len(combos) > 1)
+
     if variants <= 1:
-        if use_llm and len(combos) > 1:
+        if seq:
+            peers = []
+            for i, c in enumerate(combos):
+                it = _expand_one(i + 1, len(combos), c["label"], c["raw"], target, True,
+                                 provider=provider, peers=list(peers))
+                items.append(it)
+                peers.append(it.get("prompt") or "")
+        elif use_llm and len(combos) > 1:
             # 3 路并发；输出顺序按 index 固定
             with ThreadPoolExecutor(max_workers=3) as ex:
                 futs = [ex.submit(_expand_one, i + 1, len(combos), c["label"], c["raw"], target, True,
@@ -955,20 +982,27 @@ def batch(groups_text="", fixed_tags="", target="anima", mode="cartesian", n=8, 
                 items.append(_expand_one(i + 1, len(combos), c["label"], c["raw"], target, use_llm,
                                          provider=provider))
     else:
-        # 组合之间并行（3 路），但同一组合内的变体必须串行：后一个版本要看到前面已生成的
-        # 版本才能保证写得不一样。
-        def _one_combo(i_c):
+        # 同一组合内的变体必须串行：后一个版本要看到前面已生成的版本才能保证写得不一样。
+        # 跨组合差异化开启时，组合之间也顺序进行，把之前所有组合的产物作为 peers 传入。
+        def _one_combo(i_c, peers=None):
             i, c = i_c
             made, out = [], []
             for v in range(1, variants + 1):
                 it = _expand_one(i + 1, len(combos), c["label"], c["raw"], target, use_llm,
-                                 variant_no=v, variant_total=variants, avoid=made, provider=provider)
+                                 variant_no=v, variant_total=variants, avoid=made, provider=provider,
+                                 peers=peers)
                 made.append(it.get("prompt") or "")
                 out.append(it)
             return out
 
         pairs = list(enumerate(combos))
-        if use_llm and len(pairs) > 1:
+        if seq:
+            peers = []
+            for p in pairs:
+                out = _one_combo(p, peers=list(peers))
+                items.extend(out)
+                peers.extend([it.get("prompt") or "" for it in out])
+        elif use_llm and len(pairs) > 1:
             with ThreadPoolExecutor(max_workers=3) as ex:
                 for out in ex.map(_one_combo, pairs):
                     items.extend(out)

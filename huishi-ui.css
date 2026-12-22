@@ -36,8 +36,8 @@
     --warn:#f2c14e; --warn-text:#f2c14e; --warn-bg:#261f12; --warn-border:#5a4a26;
     --bad:#ff7b72; --bad-text:#ff9a92; --bad-bg:#2a1717; --bad-border:#5a3434;
     --purple:#b392ff;
-    --star:#f2c14e;
-    --star-hover:#ffe08a;
+    --star:#ffd34d;
+    --star-hover:#ffe9a8;
     --link:#8fc1ff;
     /* 半透明 / 阴影 */
     --header-bg:rgba(15,17,22,.95);
@@ -85,8 +85,8 @@
     --warn:#8a5a00; --warn-text:#8a5a00; --warn-bg:#fdf3dc; --warn-border:#e0c98a;
     --bad:#c0352b; --bad-text:#c0352b; --bad-bg:#fdeceb; --bad-border:#efb5b0;
     --purple:#6d4bb5;
-    --star:#a86b00;
-    --star-hover:#8a5a00;
+    --star:#f5a623;
+    --star-hover:#ffc457;
     --link:#2456b0;
     --header-bg:rgba(255,255,255,.92);
     --overlay:rgba(16,24,40,.38);

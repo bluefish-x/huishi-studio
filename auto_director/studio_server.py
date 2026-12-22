@@ -27,6 +27,7 @@ import prompt_generator as pg  # noqa: E402
 import studio_redraw as srd  # noqa: E402 重绘闭环（阶段 4/5）
 import studio_upscale as sup  # noqa: E402 超分队列
 import studio_artists as sart  # noqa: E402 画师库
+import shortcuts as scuts  # noqa: E402 共享快捷键配置
 
 RUNNER = sr.Runner()
 
@@ -56,6 +57,7 @@ def _provider_options():
         cfg = stx.load_config()
     except Exception:
         cfg = {}
+    default_provider = str(cfg.get("provider") or "").lower()
     for key, meta in stx.PROVIDERS.items():
         pc = cfg.get(key) or {}
         ready = bool(pc.get("api_key")) if key != "ollama" else True
@@ -63,6 +65,7 @@ def _provider_options():
             "key": key, "label": meta.get("label", key), "ready": ready,
             "model": pc.get("model") or meta.get("model", ""),
             "needs_key": key != "ollama",
+            "default": (key == default_provider),
         })
     return out
 
@@ -164,6 +167,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": bool(t), "item": t})
             elif p == "/api/settings/translate":
                 self.send_json({"ok": True, "settings": stx.public_config()})
+            elif p == "/api/shortcuts":
+                self.send_json({"ok": True, **scuts.public()})
             elif p == "/api/redraw/config":
                 self.send_json({"ok": True, "item": srd.get_config(),
                                 "workflows": srd.i2i_workflows(),
@@ -359,6 +364,13 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     self.send_json({"ok": False, "error": str(e)}, 400); return
                 self.send_json({"ok": True, "settings": stx.public_config()})
+            elif p == "/api/shortcuts":
+                d = self.read_json()
+                ok, res = scuts.save(d)
+                self.send_json({"ok": ok, "error": res if not ok else None, **scuts.public()})
+            elif p == "/api/shortcuts/reset":
+                ok, res = scuts.reset()
+                self.send_json({"ok": ok, "error": res if not ok else None, **scuts.public()})
             elif p == "/api/artists":
                 d = self.read_json()
                 res = sart.add_artists(d.get("names", d.get("name", "")), note=d.get("note", ""))

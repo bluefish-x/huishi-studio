@@ -38,7 +38,7 @@ https://github.com/bluefish-x/HuiShi-ComfyUI-Studio
    - 各 .vbs / .bat 启动脚本里的 Python 和脚本路径
 5. 配置 LLM：从 auto_director/translate_config.example.json 复制出 auto_director/translate_config.json，但不要写入真实 Key 到任何会被 git 跟踪的文件；提醒我自己填写 Key，或让我设置环境变量 DEEPSEEK_API_KEY。不要要求我在聊天里发 Key，不要读取/打印 Key 的内容。
 6. 做静态检查（python -m py_compile）、git status 检查；确认以下内容没有被跟踪/提交：
-   translate_config.json、.session_token、studio.sqlite*、runs.jsonl、bridge/、workflows/、*.log、studio_webview_data/、image_manager/webview_data/、切图结果/、*.p*-backup/。
+   translate_config.json、shortcuts.json、.session_token、studio.sqlite*、runs.jsonl、bridge/、workflows/、*.log、studio_webview_data/、image_manager/webview_data/、切图结果/、*.p*-backup/。
 7. 先启动不依赖 ComfyUI 的提示词生成器验证环境：
    python auto_director/prompt_generator.py --serve --port 8767 --open
    访问/检查 http://127.0.0.1:8767/api/config（不要输出 Key），并能打开页面；如果没 Key，确认页面可打开且兜底可用即可。

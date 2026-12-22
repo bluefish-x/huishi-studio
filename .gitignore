@@ -1,5 +1,6 @@
-﻿# secrets / local config
+# secrets / local config
 auto_director/translate_config.json
+auto_director/shortcuts.json
 *.key
 .env
 .session_token

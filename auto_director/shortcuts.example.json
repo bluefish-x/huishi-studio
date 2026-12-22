@@ -1,0 +1,24 @@
+{
+  "studio": {
+    "reload": "F5"
+  },
+  "gallery": {
+    "search": "/",
+    "prev": "ArrowLeft",
+    "next": "ArrowRight",
+    "zoomIn": "+",
+    "zoomOut": "-",
+    "zoomReset": "0",
+    "rate1": "1",
+    "rate2": "2",
+    "rate3": "3",
+    "rate4": "4",
+    "rate5": "5",
+    "rate0": "0",
+    "favorite": "S",
+    "rejected": "X",
+    "raw": "R",
+    "immersive": "F",
+    "close": "Escape"
+  }
+}

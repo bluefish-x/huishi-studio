@@ -29,6 +29,12 @@ from PIL import Image, ImageOps
 
 import local_auth as la
 
+# 共享快捷键配置模块在 auto_director/，两个服务读写同一份 shortcuts.json
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT / "auto_director") not in sys.path:
+    sys.path.insert(0, str(_ROOT / "auto_director"))
+import shortcuts as scuts  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 OUTPUT = Path(r"D:\AI\ComfyUI\ComfyUI\output")
 INDEX_DIR = OUTPUT / "索引"
@@ -458,6 +464,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/ping":
                 # 轻量健康检查：不做任何查询，供 gallery_app.server_ready() 用
                 self.send_json({"ok": True})
+            elif path == "/api/shortcuts":
+                self.send_json({"ok": True, **scuts.public()})
             elif path == "/api/facets":
                 self.api_facets()
             elif path == "/api/images":
@@ -577,18 +585,39 @@ class Handler(BaseHTTPRequestHandler):
         if lora:
             where.append("lora_names LIKE ? ESCAPE '\\'")
             args.append("%|" + escape_like(lora) + "|%")
-        mr = one("min_rating")
-        if mr:
-            if mr == "unrated":
+        # 评分筛选：比较符 + 星数（rating_op / rating_n），兼容旧 min_rating
+        rop = one("rating_op")
+        rn = one("rating_n")
+        if rop in ("unrated", "rated", "eq", "gte", "lte"):
+            if rop == "unrated":
                 where.append("(rating IS NULL OR rating = 0)")
-            elif mr == "rated":
+            elif rop == "rated":
                 where.append("rating >= 1")
             else:
                 try:
-                    where.append("rating >= ?")
-                    args.append(int(mr))
+                    n = max(1, min(5, int(rn or 1)))
+                    if rop == "eq":
+                        where.append("rating = ?")
+                    elif rop == "gte":
+                        where.append("rating >= ?")
+                    else:  # lte：仅已评分的 1~n 星，未评分走 unrated 档
+                        where.append("rating BETWEEN 1 AND ?")
+                    args.append(n)
                 except Exception:
                     pass
+        else:
+            mr = one("min_rating")
+            if mr:
+                if mr == "unrated":
+                    where.append("(rating IS NULL OR rating = 0)")
+                elif mr == "rated":
+                    where.append("rating >= 1")
+                else:
+                    try:
+                        where.append("rating >= ?")
+                        args.append(int(mr))
+                    except Exception:
+                        pass
         sort = one("sort") or "new"
         order = {
             "new": "mtime DESC, id DESC",
@@ -696,6 +725,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.api_redraw_add()
             elif u.path == "/api/upscale/add":
                 self.api_upscale_add()
+            elif u.path == "/api/shortcuts":
+                ok, res = scuts.save(self.read_json())
+                self.send_json({"ok": ok, "error": res if not ok else None, **scuts.public()})
+            elif u.path == "/api/shortcuts/reset":
+                ok, res = scuts.reset()
+                self.send_json({"ok": ok, "error": res if not ok else None, **scuts.public()})
             else:
                 self.send_error(404)
         except Exception as e:
@@ -783,7 +818,7 @@ class Handler(BaseHTTPRequestHandler):
             con.close()
 
     def api_upscale_add(self):
-        """把当前图加入超分队列（工作台「重绘 → 超分队列」会读到）。按 image_id 或 image_path。"""
+        """把当前图加入超分队列（工作台「超分」页会读到）。按 image_id 或 image_path。"""
         data = self.read_json()
         iid = 0
         try:
@@ -814,7 +849,7 @@ class Handler(BaseHTTPRequestHandler):
             con.commit()
             qid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
             self.send_json({"ok": True, "id": qid,
-                            "message": "已加入超分队列，去工作台「重绘 → 超分队列」处理"})
+                            "message": "已加入超分队列，去工作台「超分」页处理"})
         finally:
             con.close()
 
